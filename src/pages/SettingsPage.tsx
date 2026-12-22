@@ -1,11 +1,13 @@
-// 設定の画面:材料ボタンの整理、バックアップ(段階3)、このアプリについて
-import { useEffect, useState } from 'react';
+// 設定の画面:材料ボタンの整理、バックアップ、このアプリについて
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { backupFileName, makeBackup, mergeList, planImport, readBackup, type Backup } from '../backup';
 import { Chip, ConfirmDialog } from '../components';
+import * as db from '../db';
 import { IconBack, IconClose } from '../icons';
 import { DEFAULT_INGREDIENTS } from '../ingredients';
 import { back } from '../router';
 import { useStore } from '../store';
-import { normalize } from '../text';
+import { formatDate, normalize } from '../text';
 
 function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
@@ -13,7 +15,7 @@ function formatBytes(n: number): string {
 }
 
 export function SettingsPage() {
-  const { recipes, customIngredients, hiddenIngredients, setCustomIngredients, setHiddenIngredients, showToast } = useStore();
+  const { recipes, saveRecipes, customIngredients, hiddenIngredients, setCustomIngredients, setHiddenIngredients, showToast } = useStore();
   const [removing, setRemoving] = useState<string | null>(null);
   const [usage, setUsage] = useState<number | null>(null);
   const [persisted, setPersisted] = useState<boolean | null>(null);
@@ -22,6 +24,81 @@ export function SettingsPage() {
     navigator.storage?.estimate?.().then((e) => setUsage(e.usage ?? null)).catch(() => {});
     navigator.storage?.persisted?.().then(setPersisted).catch(() => {});
   }, [recipes]);
+
+  // ---------- バックアップ ----------
+  const [lastBackup, setLastBackup] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [asking, setAsking] = useState<{ backup: Backup; plan: ReturnType<typeof planImport> } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    db.getMeta<number | null>('lastBackupAt', null).then(setLastBackup).catch(() => {});
+  }, []);
+
+  /** 全部のレシピを 1つのファイルにして、ダウンロードする */
+  const doExport = async () => {
+    if (!recipes || recipes.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const blob = await makeBackup(recipes, { customIngredients, hiddenIngredients });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = backupFileName();
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
+      const now = Date.now();
+      await db.setMeta('lastBackupAt', now);
+      setLastBackup(now);
+      showToast('書き出しました');
+    } catch {
+      showToast('書き出せませんでした。もう一度ためしてください');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  /** えらんだファイルを読んで、何品 入るかを たしかめる */
+  const onPickBackup = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !recipes) return;
+    setImportError(null);
+    setImportBusy(true);
+    try {
+      const backup = await readBackup(file);
+      const plan = planImport(recipes, backup.recipes);
+      if (plan.put.length === 0) showToast('このファイルのレシピは、もう全部 入っています');
+      else setAsking({ backup, plan });
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'このファイルは 読みこめませんでした。');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const doImport = async () => {
+    if (!asking) return;
+    const { backup, plan } = asking;
+    setAsking(null);
+    setImportBusy(true);
+    try {
+      await saveRecipes(plan.put);
+      await setCustomIngredients(mergeList(customIngredients, backup.meta.customIngredients));
+      // かくす材料は、このスマホで まだ決めていないときだけ ファイルのものを使う
+      if (hiddenIngredients.length === 0 && backup.meta.hiddenIngredients.length > 0) await setHiddenIngredients(backup.meta.hiddenIngredients);
+      const parts = [plan.added && `${plan.added}品を追加`, plan.updated && `${plan.updated}品を新しく`].filter(Boolean);
+      showToast(`${parts.join('、')}しました`);
+    } catch {
+      showToast('読みこめませんでした。もう一度ためしてください');
+    } finally {
+      setImportBusy(false);
+    }
+  };
 
   const hidden = new Set(hiddenIngredients.map(normalize));
   const toggleHidden = (item: string) => {
@@ -73,9 +150,24 @@ export function SettingsPage() {
           </div>
         </section>
 
-        <section className="card-section">
+        <section className="card-section backup">
           <h2>バックアップ</h2>
-          <p className="section-note">全部のデータ（写真も）をファイルに書き出す機能と、読みこむ機能は、このあと作ります。</p>
+          <p className="section-note">
+            全部のレシピを、写真や画像もいっしょに 1つのファイルに書き出します。スマホをかえたときや、データが消えてしまったときに、そのファイルを読みこむと もとにもどせます。
+          </p>
+          <button type="button" className="btn btn-main btn-big btn-full" onClick={doExport} disabled={exporting || !recipes || recipes.length === 0}>
+            {exporting ? '書き出し中…' : 'ファイルに書き出す'}
+          </button>
+          <p className="section-note">
+            {lastBackup ? `前回の書き出し：${formatDate(lastBackup)}` : 'まだ 書き出していません。'}
+            <br />
+            ファイルは「ダウンロード」に入ります。Google ドライブなどにも 入れておくと、スマホをなくしても安心です。
+          </p>
+          <input ref={fileRef} type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden onChange={onPickBackup} />
+          <button type="button" className="btn btn-sub btn-big btn-full" onClick={() => fileRef.current?.click()} disabled={importBusy || !recipes}>
+            {importBusy ? '読みこみ中…' : 'ファイルを読みこむ'}
+          </button>
+          {importError && <p className="field-error">{importError}</p>}
         </section>
 
         <section className="card-section">
@@ -113,6 +205,34 @@ export function SettingsPage() {
           もどる
         </button>
       </div>
+
+      {asking && (
+        <ConfirmDialog
+          title="バックアップを読みこみますか？"
+          message={
+            <>
+              {asking.backup.exportedAt > 0 && `${formatDate(asking.backup.exportedAt)} に書き出した `}ファイルです（{asking.backup.recipes.length}品）。
+              <br />
+              {asking.plan.added > 0 && (
+                <>
+                  ・このスマホにない {asking.plan.added}品を 追加します。
+                  <br />
+                </>
+              )}
+              {asking.plan.updated > 0 && (
+                <>
+                  ・ファイルのほうが新しい {asking.plan.updated}品を 入れかえます。
+                  <br />
+                </>
+              )}
+              いまのレシピは 消えません。
+            </>
+          }
+          okLabel="読みこむ"
+          onOk={() => void doImport()}
+          onCancel={() => setAsking(null)}
+        />
+      )}
 
       {removing && (
         <ConfirmDialog

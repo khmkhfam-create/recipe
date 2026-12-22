@@ -136,3 +136,40 @@ export function extraIngredients(recipes: Recipe[], buttons: string[]): string[]
     }
   return extra;
 }
+
+/** 材料ではないのに、材料の名前が中に入っている言葉(「青ねぎ」の「ねぎ」など)。見つけても 材料にしない */
+const NOT_BUTTON = ['青ねぎ', '小ねぎ', '万能ねぎ', 'わけぎ', 'トマトケチャップ'];
+
+/**
+ * 文(材料の欄など)の中から、材料ボタンにある材料を見つける。書き方のちがいも 同じとして見つける。
+ * 長い名前から先に見つけるので、「玉ねぎ」の中の「ねぎ」を 長ねぎ とまちがえない。
+ * 文に出てきた順に返す。
+ */
+export function findIngredients(text: string, buttons: string[]): string[] {
+  let hay = kanaKey(text);
+  if (!hay) return [];
+  const byKey = new Map<string, string>();
+  for (const b of buttons) if (!byKey.has(ingredientKey(b))) byKey.set(ingredientKey(b), b);
+  const terms: { term: string; button: string | null }[] = [];
+  for (const [key, button] of byKey) {
+    terms.push({ term: kanaKey(button), button });
+    const group = SAME_INGREDIENTS.find((g) => kanaKey(g[0]) === key);
+    for (const name of group ?? []) terms.push({ term: kanaKey(name), button });
+  }
+  for (const w of NOT_BUTTON) terms.push({ term: kanaKey(w), button: null });
+  terms.sort((a, b) => b.term.length - a.term.length);
+
+  const found: { at: number; button: string }[] = [];
+  for (const { term, button } of terms) {
+    if (!term) continue;
+    let at = hay.indexOf(term);
+    if (at < 0) continue;
+    if (button && !found.some((f) => f.button === button)) found.push({ at, button });
+    // 見つけたところは かくして、短い名前で もう一度 見つけないようにする
+    while (at >= 0) {
+      hay = hay.slice(0, at) + '\u0000'.repeat(term.length) + hay.slice(at + term.length);
+      at = hay.indexOf(term);
+    }
+  }
+  return found.sort((a, b) => a.at - b.at).map((f) => f.button);
+}

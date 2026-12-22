@@ -5,7 +5,7 @@
 // Chrome か Edge が入っていれば動く。場所がちがうときは CHROME_PATH で教える。
 // YouTube の画像を取るので、インターネットにつながっている必要がある。
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
 
@@ -30,6 +30,7 @@ await page.setViewport({ width: 412, height: 915, deviceScaleFactor: 2, isMobile
 const problems = [];
 page.on('pageerror', (e) => problems.push(`画面のエラー: ${e.message}`));
 page.on('console', (m) => m.type() === 'error' && problems.push(`画面のエラー: ${m.text()}`));
+page.on('response', (r) => r.status() >= 400 && problems.push(`  ↑ ${r.status()} ${r.url()}`));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const shot = async (name, fullPage = false) => {
@@ -67,7 +68,19 @@ const readRecipes = () =>
       return { w: img.width, h: img.height, kb: Math.round(b.size / 1024) };
     };
     return Promise.all(
-      all.map(async (r) => ({ name: r.name, url: r.url, from: r.photoFrom, photo: await size(r.photo), thumb: await size(r.thumb), ingredients: r.ingredients, tags: r.tags })),
+      all.map(async (r) => ({
+        name: r.name,
+        url: r.url,
+        from: r.photoFrom,
+        photo: await size(r.photo),
+        thumb: await size(r.thumb),
+        ingredients: r.ingredients,
+        tags: r.tags,
+        ingredientsText: r.ingredientsText,
+        steps: r.steps,
+        memo: r.memo,
+        records: await Promise.all((r.records ?? []).map(async (x) => ({ image: await size(x.image), thumb: await size(x.thumb) }))),
+      })),
     );
   });
 
@@ -128,7 +141,7 @@ const tagBox = (await page.$$('.add-box input'))[1];
 await clickText('.chip', '主菜');
 await tagBox.type('#おもてなし #時短');
 await clickText('.add-box .btn:not([disabled])', '追加');
-await page.type('textarea', 'しょうゆは少なめでOK。\n子どもに好評');
+await (await page.$$('textarea')).at(-1).type('しょうゆは少なめでOK。\n子どもに好評'); // いちばん下の メモ
 await shot('03-new-filled', true);
 await clickText('.action-bar .btn', '保存する');
 await page.waitForSelector('.detail-name');
@@ -227,6 +240,161 @@ console.log('タグから さがした結果:', (await page.$$eval('.row-name', 
 await page.goto(url + '#/', { waitUntil: 'networkidle0' });
 await page.waitForSelector('.grid');
 
+// ---------- 3c. 共有・材料と作り方・記録の画像(段階3) ----------
+const enc = encodeURIComponent;
+const shareUrl = (title, text) => `${url}?title=${enc(title)}&text=${enc(text)}&url=`;
+const fieldValues = () =>
+  page.evaluate(() => {
+    const t = [...document.querySelectorAll('.field')].map((f) => [f.querySelector('.field-label')?.textContent, f.querySelector('input:not([type=file]), textarea')?.value]);
+    return Object.fromEntries(t.filter(([, v]) => v !== undefined));
+  });
+
+// A. 登録ずみの YouTube 動画のリンクを共有 → 「もうあります」と出る
+await page.goto(shareUrl('', 'https://youtube.com/shorts/dQw4w9WgXcQ?si=share'), { waitUntil: 'networkidle0' });
+await page.waitForSelector('.share');
+await shot('29-share-known-link');
+console.log('登録ずみのリンク:', await page.$$eval('.share .row-name', (els) => els.map((e) => e.textContent).join(' ')));
+// まだ登録していない 動画のリンクを共有 → すぐ登録の画面が開き、料理名に 動画の題名が入る
+await page.goto(shareUrl('', 'https://youtu.be/jNQXAC9IVRw?si=share'), { waitUntil: 'networkidle0' });
+await page.evaluate(async () => {
+  // 「古い 4:3」のテスト用レシピを 消しておく(まだ登録していない動画にするため)
+  const db = await new Promise((res) => (indexedDB.open('ouchi-recipe-cho', 1).onsuccess = (e) => res(e.target.result)));
+  const tx = db.transaction('recipes', 'readwrite');
+  tx.objectStore('recipes').delete('yt2');
+  await new Promise((r) => (tx.oncomplete = r));
+  db.close();
+});
+await page.goto(shareUrl('', 'https://youtu.be/jNQXAC9IVRw?si=share'), { waitUntil: 'networkidle0' });
+await page.waitForSelector('.form');
+await page.waitForFunction(() => document.querySelector('.input-big')?.value.length > 0, { timeout: 15000 });
+await page.waitForSelector('.photo-from', { timeout: 15000 });
+await shot('30-share-youtube');
+const ytForm = await fieldValues();
+console.log('YouTube を共有:', JSON.stringify({ name: ytForm['料理名必須'], url: ytForm['URL'], address: await page.evaluate(() => location.search + location.hash) }));
+await clickText('.action-bar .btn', 'やめる');
+await page.waitForSelector('.dialog');
+await clickText('.dialog .btn', 'やめる');
+await page.waitForSelector('.grid');
+
+// B. ページの文を選んで共有 → 共有の画面。「材料と作り方に分ける」で 新しく登録
+const pageText = '"とろとろ親子丼\n材料（2人分）\n鶏もも肉 200g\n玉ねぎ 1/2個\n卵 3個\nごはん どんぶり2杯\nめんつゆ 大さじ4\n\n作り方\n1. 玉ねぎを うす切りにする。\n2. 鶏肉と玉ねぎを めんつゆで煮る。\n3. とき卵を回し入れ、ふたをして 30秒。"\nhttps://example.com/oyakodon/?utm_source=line#:~:text=%E6%9D%90%E6%96%99';
+await page.goto(shareUrl('とろとろ親子丼 | れいのレシピサイト', pageText), { waitUntil: 'networkidle0' });
+await page.waitForSelector('.share');
+await shot('31-share-text');
+console.log('入れる場所(はじめ):', await page.$eval('.share .chip-on', (e) => e.textContent));
+await clickText('.share-actions .btn', '新しいレシピとして登録');
+await page.waitForSelector('.form');
+await shot('32-share-new-form', true);
+const ojForm = await fieldValues();
+console.log('共有から入ったもの:', JSON.stringify({ name: ojForm['料理名必須'], url: ojForm['URL'], 材料: ojForm['材料（分量つき）'], 作り方: ojForm['作り方'], メモ: ojForm['メモ'] }));
+console.log('見つけた材料:', (await page.$$eval('.suggest .chip', (els) => els.map((e) => e.textContent))).join(' '));
+await clickText('.suggest .btn', '全部入れる');
+
+// 記録の画像を 2枚(スマホのスクリーンショットのような、たてに長い画像)
+const shotPaths = [];
+for (const [i, lines] of [
+  ['とろとろ親子丼', '', '材料（2人分）', '鶏もも肉 200g', '玉ねぎ 1/2個', '卵 3個', 'めんつゆ 大さじ4'],
+  ['作り方', '', '1. 玉ねぎを うす切りにする。', '2. 鶏肉と玉ねぎを めんつゆで煮る。', '3. とき卵を回し入れ、', '   ふたをして 30秒。'],
+].entries()) {
+  const png = await page.evaluate((ls) => {
+    const c = document.createElement('canvas');
+    c.width = 1080;
+    c.height = 2400;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = '#f3e3d3';
+    g.fillRect(0, 0, c.width, 220);
+    g.fillStyle = '#222';
+    g.font = 'bold 64px "Yu Gothic", Meiryo, sans-serif';
+    ls.forEach((l, j) => g.fillText(l, 70, 380 + j * 120));
+    g.font = '36px "Yu Gothic", Meiryo, sans-serif';
+    g.fillStyle = '#888';
+    for (let j = 0; j < 9; j++) g.fillText('ここに 説明の文が つづきます。小さい文字も 読めるかを たしかめます。', 70, 1400 + j * 80);
+    return c.toDataURL('image/png');
+  }, lines);
+  const path = join(outDir, `test-screenshot-${i + 1}.png`);
+  writeFileSync(path, Buffer.from(png.split(',')[1], 'base64'));
+  shotPaths.push(path);
+}
+const recordInput = await page.$('input[type=file][multiple]');
+await recordInput.uploadFile(...shotPaths);
+await page.waitForFunction(() => document.querySelectorAll('.record-item').length === 2, { timeout: 20000 });
+await page.evaluate(() => document.querySelector('.record-grid').scrollIntoView({ block: 'center' }));
+await shot('33-form-records');
+await clickText('.action-bar .btn', '保存する');
+await page.waitForSelector('.detail-name');
+await shot('34-detail-stage3', true);
+const oj = (await readRecipes()).find((r) => r.name === 'とろとろ親子丼');
+console.log('保存した 親子丼:', JSON.stringify({ url: oj.url, ingredients: oj.ingredients, records: oj.records }));
+await page.click('.record-open');
+await page.waitForSelector('.reader-img img');
+await wait(300);
+await shot('35-reader');
+await clickText('.reader-btn', '大きくする');
+await shot('36-reader-big');
+await page.goBack(); // スマホの「もどる」で とじる
+await wait(300);
+console.log('「もどる」で 画像の画面が とじた:', (await page.$('.reader')) === null && (await page.$('.detail-name')) !== null ? 'はい' : 'いいえ');
+
+// C. 同じページの文を、もう一度共有 → 「このリンクのレシピが、もうあります」 → 書き足す
+await page.goto(shareUrl('', '"4. お好みで 三つ葉を のせる。" https://example.com/oyakodon#:~:text=%E4%B8%89'), { waitUntil: 'networkidle0' });
+await page.waitForSelector('.share');
+await shot('37-share-append');
+console.log('入れる場所(はじめ):', await page.$eval('.share .chip-on', (e) => e.textContent), '/ 見つかったレシピ:', await page.$$eval('.share .row-name', (els) => els.map((e) => e.textContent).join(' ')));
+await clickText('.share .row-card', 'とろとろ親子丼');
+await page.waitForSelector('.detail-name');
+const oj2 = (await readRecipes()).find((r) => r.name === 'とろとろ親子丼');
+console.log('書き足したあとの 作り方:', JSON.stringify(oj2.steps));
+
+// ---------- 3d. バックアップ(段階3) ----------
+const dlDir = join(outDir, 'downloads');
+rmSync(dlDir, { recursive: true, force: true });
+mkdirSync(dlDir, { recursive: true });
+const cdp = await browser.target().createCDPSession();
+await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir });
+await page.goto(url + '#/settings', { waitUntil: 'networkidle0' });
+await page.evaluate(() => document.querySelector('.backup').scrollIntoView({ block: 'start' }));
+await shot('38-backup');
+await clickText('.backup .btn', 'ファイルに書き出す');
+let zipName = null;
+for (let i = 0; i < 40 && !zipName; i++) {
+  await wait(250);
+  zipName = readdirSync(dlDir).find((f) => f.endsWith('.zip'));
+}
+if (!zipName) throw new Error('バックアップのファイルが できませんでした');
+const zipPath = join(dlDir, zipName);
+console.log('書き出したファイル:', zipName, `(${Math.round(statSync(zipPath).size / 1024)} KB)`);
+const before = (await readRecipes()).length;
+
+// 1品を 保存場所から直接消して、読みこみで もどるかを見る
+await page.evaluate(async () => {
+  const db = await new Promise((res) => (indexedDB.open('ouchi-recipe-cho', 1).onsuccess = (e) => res(e.target.result)));
+  const tx = db.transaction('recipes', 'readwrite');
+  tx.objectStore('recipes').delete('seed4');
+  await new Promise((r) => (tx.oncomplete = r));
+  db.close();
+});
+await page.reload({ waitUntil: 'networkidle0' });
+console.log('消したあと:', (await readRecipes()).length, '品');
+const backupInput = await page.$('.backup input[type=file]');
+await backupInput.uploadFile(zipPath);
+await page.waitForSelector('.dialog');
+await shot('39-import-confirm');
+console.log('読みこむ前の確認:', await page.$eval('.dialog-message', (e) => e.textContent));
+await clickText('.dialog .btn', '読みこむ');
+await page.waitForSelector('.toast');
+console.log('読みこんだ:', await page.$eval('.toast', (e) => e.textContent));
+const afterImport = await readRecipes();
+const oj3 = afterImport.find((r) => r.name === 'とろとろ親子丼');
+console.log('読みこんだあと:', afterImport.length, '品 (書き出す前は', before, '品) / 親子丼の記録の画像:', JSON.stringify(oj3.records));
+// 同じファイルを もう一度 読みこむ → 「もう全部 入っています」
+await backupInput.uploadFile(zipPath);
+await page.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('もう全部'), { timeout: 10000 });
+console.log('もう一度 読みこむ:', await page.$eval('.toast', (e) => e.textContent));
+await page.goto(url + '#/', { waitUntil: 'networkidle0' });
+await page.waitForSelector('.grid');
+
 // ---------- 4. 登録の画面で YouTube の URL を入れる ----------
 await page.click('.nav-add');
 await page.waitForSelector('.form');
@@ -235,7 +403,13 @@ await page.waitForSelector('.photo-from', { timeout: 15000 });
 await page.evaluate(() => window.scrollTo(0, 120));
 await shot('06-youtube-in-form');
 
-// 料理名なしで 保存 → 注意が出る
+// 料理名なしで 保存 → 注意が出る(動画の題名が自動で入るので、いったん消す)
+await page.waitForFunction(() => document.querySelector('.input-big')?.value.length > 0, { timeout: 15000 });
+await page.$eval('.input-big', (el) => {
+  // React の入力の欄を 空にする(人が消したのと同じように)
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
 await clickText('.action-bar .btn', '保存する');
 await page.waitForSelector('.field-error');
 await shot('07-name-required');

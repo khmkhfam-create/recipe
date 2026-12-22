@@ -12,6 +12,8 @@ interface Store {
   customIngredients: string[];
   hiddenIngredients: string[];
   saveRecipe(r: Recipe): Promise<void>;
+  /** いくつかのレシピを まとめて保存する(バックアップの読みこみ) */
+  saveRecipes(list: Recipe[]): Promise<void>;
   removeRecipe(id: string): Promise<void>;
   setCustomIngredients(list: string[]): Promise<void>;
   setHiddenIngredients(list: string[]): Promise<void>;
@@ -84,6 +86,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void askPersist();
   }, []);
 
+  const saveRecipes = useCallback(async (list: Recipe[]) => {
+    if (list.length === 0) return;
+    await db.putRecipes(list);
+    const ids = new Set(list.map((r) => r.id));
+    setRecipes((cur) => sortRecipes([...(cur ?? []).filter((x) => !ids.has(x.id)), ...list]));
+    void askPersist();
+  }, []);
+
   const removeRecipe = useCallback(async (id: string) => {
     await db.deleteRecipe(id);
     setRecipes((cur) => (cur ?? []).filter((x) => x.id !== id));
@@ -106,13 +116,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       customIngredients,
       hiddenIngredients,
       saveRecipe,
+      saveRecipes,
       removeRecipe,
       setCustomIngredients,
       setHiddenIngredients,
       toast,
       showToast,
     }),
-    [recipes, loadError, customIngredients, hiddenIngredients, saveRecipe, removeRecipe, setCustomIngredients, setHiddenIngredients, toast, showToast],
+    [recipes, loadError, customIngredients, hiddenIngredients, saveRecipe, saveRecipes, removeRecipe, setCustomIngredients, setHiddenIngredients, toast, showToast],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

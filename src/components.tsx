@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { BowlArt, IconBook, IconCheck, IconPlus, IconSearch } from './icons';
 import { go } from './router';
 import { useStore } from './store';
+import type { Recipe, RecordImage } from './types';
 
 /** Blob(保存した写真)を、画面に出せる URL にする。使い終わったら片づける */
 export function useObjectUrl(blob?: Blob): string | undefined {
@@ -42,6 +43,45 @@ export function RecipeImage({ blob, name, className = '' }: { blob?: Blob; name:
       <BowlArt size={56} />
     </div>
   );
+}
+
+/** レシピの 横長の行(写真と料理名)。押すと onClick */
+export function RecipeRow({ recipe, onClick, children }: { recipe: Recipe; onClick: () => void; children?: ReactNode }) {
+  return (
+    <button type="button" className="row-card" onClick={onClick}>
+      <RecipeImage blob={recipe.thumb ?? recipe.photo} name={recipe.name} className="row-photo" />
+      <span className="row-body">
+        <span className="row-name">{recipe.name}</span>
+        {children}
+      </span>
+    </button>
+  );
+}
+
+/** 記録用の画像の 小さい画像 */
+export function RecordThumb({ record }: { record: RecordImage }) {
+  const url = useObjectUrl(record.thumb);
+  return <span className="record-thumb">{url && <img src={url} alt="" draggable={false} />}</span>;
+}
+
+/**
+ * 画面の上に重ねて出すもの(写真を大きく見る など)を、スマホの「もどる」で とじられるようにする。
+ * 出したときに 履歴を1つ足し、「もどる」が押されたら onClose を呼ぶ。
+ */
+export function useBackToClose(onClose: () => void): void {
+  useEffect(() => {
+    const d = (history.state as { depth?: number } | null)?.depth ?? 0;
+    history.pushState({ depth: d + 1, layer: true }, '', location.href);
+    const onPop = () => onClose();
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      // ボタンで とじたときは、足した履歴を もどしておく
+      if ((history.state as { layer?: boolean } | null)?.layer) history.back();
+    };
+    // 出したときに 1回だけ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 }
 
 /** 小さなボタン(材料・タグ)。選ぶと色がつく */

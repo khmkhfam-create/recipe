@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { closeDbForTest, deleteRecipe, getAllRecipes, getMeta, getRecipe, putRecipe, setMeta } from '../src/db';
+import { closeDbForTest, deleteRecipe, getAllRecipes, getMeta, getRecipe, putRecipe, putRecipes, setMeta } from '../src/db';
 import type { Recipe } from '../src/types';
 
 const sample: Recipe = {
@@ -51,5 +51,12 @@ describe('保存場所', () => {
     expect(await getMeta('customIngredients', [])).toEqual([]);
     await setMeta('customIngredients', ['れんこん']);
     expect(await getMeta('customIngredients', [])).toEqual(['れんこん']);
+  });
+
+  it('まとめて保存できる(バックアップの読みこみ)', async () => {
+    await putRecipe(sample);
+    await putRecipes([{ ...sample, name: '肉じゃが(新)', updatedAt: 2 }, { ...sample, id: 'r2', name: 'カレー' }]);
+    const all = await getAllRecipes();
+    expect(all.map((r) => r.name).sort()).toEqual(['カレー', '肉じゃが(新)']);
   });
 });

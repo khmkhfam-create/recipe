@@ -1,15 +1,17 @@
 // 登録・編集の画面
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { ConfirmDialog, useObjectUrl } from '../components';
+import { Chip, ConfirmDialog, RecordThumb, useObjectUrl } from '../components';
 import { IconClose, IconImage, IconPlay } from '../icons';
-import { makePhotos, youTubePhotos } from '../image';
-import { tagChoices } from '../ingredients';
+import { makePhotos, makeRecordImage, youTubePhotos } from '../image';
+import { buttonGroups, tagChoices } from '../ingredients';
 import { IngredientPicker, TagPicker } from '../pickers';
 import { back, go } from '../router';
+import { findIngredients, ingredientKey } from '../search';
+import { cleanUrl, cleanVideoTitle, peekNewDraft, setNewDraft } from '../share';
 import { useStore } from '../store';
-import { extractUrl, isWebUrl, newId, normalize } from '../text';
-import type { PhotoSet, Recipe } from '../types';
-import { youTubeId } from '../youtube';
+import { addUnique, extractUrl, isWebUrl, newId, normalize } from '../text';
+import type { PhotoSet, Recipe, RecordImage } from '../types';
+import { fetchVideoTitle, youTubeId } from '../youtube';
 
 export function EditPage({ id }: { id?: string }) {
   const { recipes } = useStore();
@@ -49,13 +51,27 @@ function firstPhoto(r?: Recipe): PhotoSet | null {
 }
 
 function RecipeForm({ original }: { original?: Recipe }) {
-  const { recipes, saveRecipe, showToast } = useStore();
-  const [name, setName] = useState(original?.name ?? '');
-  const [url, setUrl] = useState(original?.url ?? '');
+  const { recipes, saveRecipe, showToast, customIngredients, hiddenIngredients } = useStore();
+  // 共有から来たときに 入れておくもの(新しく登録するときだけ)
+  const [draft] = useState(() => (original ? null : peekNewDraft()));
+  useEffect(() => setNewDraft(null), []);
+  const [name, setName] = useState(original?.name ?? draft?.name ?? '');
+  const [url, setUrl] = useState(original?.url ?? draft?.url ?? '');
   const [photo, setPhoto] = useState<PhotoSet | null>(() => firstPhoto(original));
   const [ingredients, setIngredients] = useState<string[]>(original?.ingredients ?? []);
+  const [ingredientsText, setIngredientsText] = useState(original?.ingredientsText ?? draft?.ingredientsText ?? '');
+  const [steps, setSteps] = useState(original?.steps ?? draft?.steps ?? '');
+  const [records, setRecords] = useState<RecordImage[]>(original?.records ?? []);
   const [tags, setTags] = useState<string[]>(original?.tags ?? []);
-  const [memo, setMemo] = useState(original?.memo ?? '');
+  const [memo, setMemo] = useState(original?.memo ?? draft?.memo ?? '');
+  const [recordBusy, setRecordBusy] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
+  const recordRef = useRef<HTMLInputElement>(null);
+  /** 自動で入れた料理名(YouTube の題名 など)。この名前のままなら、また自動で入れかえてよい */
+  const autoName = useRef<string | null>(draft?.autoName && draft.name ? draft.name : null);
+  const [titleFromVideo, setTitleFromVideo] = useState(false);
+  const latestName = useRef(name);
+  latestName.current = name;
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [videoState, setVideoState] = useState<'loading' | 'failed' | null>(null);
@@ -65,9 +81,9 @@ function RecipeForm({ original }: { original?: Recipe }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
 
-  // 文の中に URL がまざっていても、URL だけを使う
-  const cleanUrl = extractUrl(url) ?? url.trim();
-  const videoId = youTubeId(cleanUrl);
+  // 文の中に URL がまざっていても、URL だけを使う(追跡用の しるし も とる)
+  const urlValue = cleanUrl(extractUrl(url) ?? url.trim());
+  const videoId = youTubeId(urlValue);
   const choices = useMemo(() => {
     let list = tagChoices(recipes ?? []);
     for (const t of tags) if (!list.includes(t)) list = [...list, t];
@@ -108,10 +124,41 @@ function RecipeForm({ original }: { original?: Recipe }) {
     };
   }, [videoId, photoFrom, photoVideo]);
 
+  // 新しく登録するとき、YouTube の URL なら、動画の題名を 料理名に入れる(自分で入れた名前は かえない)
+  useEffect(() => {
+    if (original || !videoId) return;
+    const canReplace = (n: string) => !n.trim() || n === autoName.current;
+    if (!canReplace(latestName.current)) return;
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      const t = await fetchVideoTitle(videoId);
+      if (!alive || !t || !canReplace(latestName.current)) return;
+      const title = cleanVideoTitle(t);
+      autoName.current = title;
+      setName(title);
+      setNameError(false);
+      setTitleFromVideo(true);
+    }, 400);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [videoId, original]);
+
+  // 「材料」の欄から、材料ボタンにあるものを見つける(まだ選んでいないものだけ)
+  const buttons = useMemo(() => buttonGroups(customIngredients, hiddenIngredients).flatMap((g) => g.items), [customIngredients, hiddenIngredients]);
+  const suggestions = useMemo(() => {
+    const have = new Set(ingredients.map(ingredientKey));
+    return findIngredients(ingredientsText, buttons).filter((b) => !have.has(ingredientKey(b)));
+  }, [ingredientsText, buttons, ingredients]);
+
   const dirty =
     name !== (original?.name ?? '') ||
     url !== (original?.url ?? '') ||
     memo !== (original?.memo ?? '') ||
+    ingredientsText !== (original?.ingredientsText ?? '') ||
+    steps !== (original?.steps ?? '') ||
+    records.map((r) => r.id).join('\n') !== (original?.records ?? []).map((r) => r.id).join('\n') ||
     ingredients.join('\n') !== (original?.ingredients ?? []).join('\n') ||
     tags.join('\n') !== (original?.tags ?? []).join('\n') ||
     (photo?.photo ?? null) !== (original?.photo ?? null);
@@ -135,6 +182,25 @@ function RecipeForm({ original }: { original?: Recipe }) {
     }
   };
 
+  const onPickRecords = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = [...(e.target.files ?? [])];
+    e.target.value = '';
+    if (files.length === 0) return;
+    setRecordError(null);
+    let failed = 0;
+    for (let i = 0; i < files.length; i++) {
+      setRecordBusy(files.length > 1 ? `画像を準備しています…（${i + 1}/${files.length}）` : '画像を準備しています…');
+      try {
+        const r = await makeRecordImage(files[i]);
+        setRecords((cur) => [...cur, r]);
+      } catch {
+        failed++;
+      }
+    }
+    setRecordBusy(null);
+    if (failed) setRecordError(`${failed}枚の画像を 読みこめませんでした。スクリーンショットにしてから えらんでみてください。`);
+  };
+
   const save = async () => {
     const n = normalize(name);
     if (!n) {
@@ -143,18 +209,21 @@ function RecipeForm({ original }: { original?: Recipe }) {
       nameRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }
-    if (photoBusy || saving) return;
+    if (photoBusy || recordBusy || saving) return;
     setSaving(true);
     const now = Date.now();
     const r: Recipe = {
       id: original?.id ?? newId(),
       name: n,
-      url: cleanUrl,
+      url: urlValue,
       photo: photo?.photo,
       thumb: photo?.thumb,
       photoFrom: photo?.from,
       photoVideoId: photo?.videoId,
       ingredients,
+      ingredientsText: ingredientsText.trim(),
+      steps: steps.trim(),
+      records,
       tags,
       memo: memo.trim(),
       createdAt: original?.createdAt ?? now,
@@ -196,6 +265,7 @@ function RecipeForm({ original }: { original?: Recipe }) {
             autoComplete="off"
           />
           {nameError && <p className="field-error">料理名を入れてください</p>}
+          {titleFromVideo && name === autoName.current && <p className="field-hint">YouTube の動画の題名を入れました。かえてもOKです。</p>}
         </Field>
 
         <Field label="URL" hint="Webページ・SNS・動画の アドレス">
@@ -206,10 +276,10 @@ function RecipeForm({ original }: { original?: Recipe }) {
             value={url}
             placeholder="https://"
             onChange={(e) => setUrl(e.target.value)}
-            onBlur={() => cleanUrl !== url && setUrl(cleanUrl)}
+            onBlur={() => urlValue !== url && setUrl(urlValue)}
             autoComplete="off"
           />
-          {url.trim() !== '' && !isWebUrl(cleanUrl) && <p className="field-hint">「https://」で始まる形で入れると、あとで開けます。</p>}
+          {url.trim() !== '' && !isWebUrl(urlValue) && <p className="field-hint">「https://」で始まる形で入れると、あとで開けます。</p>}
         </Field>
 
         <Field label="写真">
@@ -224,8 +294,78 @@ function RecipeForm({ original }: { original?: Recipe }) {
           {photoError && <p className="field-error">{photoError}</p>}
         </Field>
 
-        <Field label="主な材料" hint="タップで選びます。もう一度タップすると はずれます">
+        <Field label="材料（分量つき）">
+          <textarea
+            className="input textarea textarea-grow"
+            value={ingredientsText}
+            rows={5}
+            placeholder={'例：\n鶏むね肉　1枚\nしょうゆ　大さじ2\nみりん　大さじ2'}
+            onChange={(e) => setIngredientsText(e.target.value)}
+          />
+        </Field>
+
+        <Field label="主な材料" hint="さがすときに使います。タップで選び、もう一度タップすると はずれます">
+          {suggestions.length > 0 && (
+            <div className="suggest">
+              <p className="suggest-lead">「材料」の欄から 見つけました。タップすると入ります</p>
+              <div className="chips">
+                {suggestions.map((sg) => (
+                  <Chip key={sg} label={`＋ ${sg}`} onClick={() => setIngredients(addUnique(ingredients, sg))} />
+                ))}
+              </div>
+              {suggestions.length > 1 && (
+                <button
+                  type="button"
+                  className="btn btn-sub btn-full"
+                  onClick={() => setIngredients(suggestions.reduce((list, sg) => addUnique(list, sg), ingredients))}
+                >
+                  見つけた材料を 全部入れる
+                </button>
+              )}
+            </div>
+          )}
           <IngredientPicker selected={ingredients} onChange={setIngredients} />
+        </Field>
+
+        <Field label="作り方">
+          <textarea
+            className="input textarea textarea-grow"
+            value={steps}
+            rows={6}
+            placeholder={'例：\n1. 鶏肉を ひと口大に切る\n2. フライパンで 皮から焼く'}
+            onChange={(e) => setSteps(e.target.value)}
+          />
+        </Field>
+
+        <Field label="記録の画像" hint="レシピのスクリーンショットなど。文字が読める大きさで残します（何枚でも）">
+          <input ref={recordRef} type="file" accept="image/*" multiple hidden onChange={onPickRecords} />
+          {records.length > 0 && (
+            <ul className="record-grid">
+              {records.map((r, i) => (
+                <li key={r.id} className="record-item">
+                  <RecordThumb record={r} />
+                  <span className="record-no">{i + 1}</span>
+                  <button
+                    type="button"
+                    className="record-remove"
+                    onClick={() => setRecords(records.filter((x) => x.id !== r.id))}
+                    aria-label={`${i + 1}枚目の画像を はずす`}
+                  >
+                    <IconClose size={18} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {recordBusy ? (
+            <div className="photo-pick photo-pick-busy record-busy">{recordBusy}</div>
+          ) : (
+            <button type="button" className="btn btn-sub btn-full" onClick={() => recordRef.current?.click()}>
+              <IconImage size={20} />
+              画像を追加
+            </button>
+          )}
+          {recordError && <p className="field-error">{recordError}</p>}
         </Field>
 
         <Field label="タグ">
@@ -247,7 +387,7 @@ function RecipeForm({ original }: { original?: Recipe }) {
         <button type="button" className="btn btn-ghost" onClick={cancel}>
           やめる
         </button>
-        <button type="button" className="btn btn-main" onClick={save} disabled={photoBusy || saving}>
+        <button type="button" className="btn btn-main" onClick={save} disabled={photoBusy || recordBusy !== null || saving}>
           {saving ? '保存中…' : '保存する'}
         </button>
       </div>

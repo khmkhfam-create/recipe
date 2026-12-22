@@ -1,16 +1,19 @@
-// くわしい画面:大きな写真、レシピを見るボタン、材料、タグ、メモ
-import { useState } from 'react';
-import { ConfirmDialog, RecipeImage, useObjectUrl } from '../components';
+// くわしい画面:大きな写真、レシピを見るボタン、材料、作り方、記録の画像、タグ、メモ
+import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialog, RecipeImage, RecordThumb, useBackToClose, useObjectUrl } from '../components';
 import { IconBack, IconClose, IconEdit, IconExternal, IconPlay, IconTrash } from '../icons';
 import { back, go } from '../router';
 import { setSearchState } from '../searchState';
 import { useStore } from '../store';
 import { formatDate, isWebUrl, siteLabel } from '../text';
+import type { RecordImage } from '../types';
 
 export function DetailPage({ id }: { id: string }) {
   const { recipes, removeRecipe, showToast } = useStore();
   const [asking, setAsking] = useState(false);
   const [zoom, setZoom] = useState(false);
+  /** 大きく見ている 記録の画像の番号(null = 見ていない) */
+  const [recordAt, setRecordAt] = useState<number | null>(null);
   const recipe = recipes?.find((r) => r.id === id);
 
   if (recipes === null) return <p className="loading">読みこみ中…</p>;
@@ -80,6 +83,36 @@ export function DetailPage({ id }: { id: string }) {
               {recipe.ingredients.map((i) => (
                 <li key={i} className="pill pill-green">
                   {i}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {recipe.ingredientsText && (
+          <section className="detail-section">
+            <h2>材料</h2>
+            <p className="memo">{recipe.ingredientsText}</p>
+          </section>
+        )}
+
+        {recipe.steps && (
+          <section className="detail-section">
+            <h2>作り方</h2>
+            <p className="memo">{recipe.steps}</p>
+          </section>
+        )}
+
+        {recipe.records && recipe.records.length > 0 && (
+          <section className="detail-section">
+            <h2>記録の画像</h2>
+            <ul className="record-grid">
+              {recipe.records.map((r, i) => (
+                <li key={r.id} className="record-item">
+                  <button type="button" className="record-open" onClick={() => setRecordAt(i)} aria-label={`${i + 1}枚目の画像を 大きく見る`}>
+                    <RecordThumb record={r} />
+                  </button>
+                  <span className="record-no">{i + 1}</span>
                 </li>
               ))}
             </ul>
@@ -157,6 +190,9 @@ export function DetailPage({ id }: { id: string }) {
       )}
 
       {zoom && recipe.photo && <PhotoViewer blob={recipe.photo} onClose={() => setZoom(false)} />}
+      {recordAt !== null && recipe.records && recipe.records.length > 0 && (
+        <RecordViewer records={recipe.records} start={recordAt} onClose={() => setRecordAt(null)} />
+      )}
     </div>
   );
 }
@@ -164,6 +200,7 @@ export function DetailPage({ id }: { id: string }) {
 /** 写真を画面いっぱいに見る */
 function PhotoViewer({ blob, onClose }: { blob: Blob; onClose: () => void }) {
   const url = useObjectUrl(blob);
+  useBackToClose(onClose);
   return (
     <div className="viewer" onClick={onClose} role="dialog" aria-modal="true" aria-label="写真">
       {url && <img src={url} alt="" />}
@@ -171,5 +208,54 @@ function PhotoViewer({ blob, onClose }: { blob: Blob; onClose: () => void }) {
         <IconClose size={26} />
       </button>
     </div>
+  );
+}
+
+/** 記録の画像を 読む画面。全部の画像を たてに並べて、押した画像から見せる。「大きく」で 2倍にできる */
+function RecordViewer({ records, start, onClose }: { records: RecordImage[]; start: number; onClose: () => void }) {
+  const [big, setBig] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useBackToClose(onClose);
+  useEffect(() => {
+    const el = boxRef.current?.querySelectorAll('.reader-page')[start];
+    el?.scrollIntoView({ block: 'start' });
+  }, [start]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="reader" role="dialog" aria-modal="true" aria-label="記録の画像">
+      <div className={`reader-scroll${big ? ' reader-big' : ''}`} ref={boxRef}>
+        {records.map((r, i) => (
+          <ReaderPage key={r.id} record={r} no={i + 1} total={records.length} />
+        ))}
+      </div>
+      <div className="reader-bar">
+        <button type="button" className="btn reader-btn" onClick={() => setBig(!big)}>
+          {big ? 'もとの大きさ' : '大きくする'}
+        </button>
+        <button type="button" className="round-btn" onClick={onClose} aria-label="とじる">
+          <IconClose size={26} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ReaderPage({ record, no, total }: { record: RecordImage; no: number; total: number }) {
+  const url = useObjectUrl(record.image);
+  return (
+    <figure className="reader-page">
+      {total > 1 && (
+        <figcaption>
+          {no} / {total}
+        </figcaption>
+      )}
+      <div className="reader-img" style={record.w && record.h ? { aspectRatio: `${record.w} / ${record.h}` } : undefined}>
+        {url && <img src={url} alt={`${no}枚目の画像`} />}
+      </div>
+    </figure>
   );
 }

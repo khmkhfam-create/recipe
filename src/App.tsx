@@ -5,6 +5,7 @@ import { EditPage } from './pages/EditPage';
 import { ListPage } from './pages/ListPage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SharePage } from './pages/SharePage';
 import { useRoute, type Route } from './router';
 import { StoreProvider, useStore } from './store';
 
@@ -48,6 +49,8 @@ function Screens() {
       return <EditPage id={route.id} />;
     case 'settings':
       return <SettingsPage />;
+    case 'share':
+      return <SharePage />;
     case 'search':
       return (
         <>

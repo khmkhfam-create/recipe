@@ -1188,6 +1188,279 @@ textarea:focus-visible {
   border: 0;
 }
 
+/* ============ 段階3:材料・作り方・記録の画像 ============ */
+/* 入れた文の長さに合わせて、入力の欄が のびる */
+.textarea-grow {
+  field-sizing: content;
+  min-height: 7.5em;
+  max-height: 70vh;
+}
+
+.suggest {
+  margin: 0 0 14px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--sage-soft);
+}
+
+.suggest-lead {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #4f5e43;
+}
+
+.suggest .btn {
+  margin-top: 10px;
+  background: #fff;
+  color: #4f5e43;
+}
+
+.record-grid {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.record-item {
+  position: relative;
+}
+
+.record-thumb {
+  display: block;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #eee4d8;
+}
+
+.record-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  display: block;
+}
+
+.record-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.record-no {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  min-width: 26px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(61, 43, 34, 0.75);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+}
+
+.record-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 252, 247, 0.94);
+  color: var(--ink);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+
+.record-busy {
+  aspect-ratio: auto;
+  min-height: 56px;
+}
+
+/* 記録の画像を読む画面 */
+.reader {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: #2a211b;
+  animation: fade 0.15s ease;
+}
+
+.reader-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0 calc(96px + var(--safe-b));
+}
+
+.reader-page {
+  margin: 0 0 14px;
+}
+
+.reader-page figcaption {
+  position: sticky;
+  left: 0;
+  padding: 8px 14px;
+  color: #e9dccd;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.reader-img {
+  width: 100%;
+  background: #3a2e26;
+}
+
+.reader-big .reader-img {
+  width: 200%;
+}
+
+.reader-img img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.reader-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px calc(12px + var(--safe-b));
+  background: linear-gradient(to top, rgba(20, 14, 10, 0.85), rgba(20, 14, 10, 0));
+}
+
+.reader-btn {
+  min-height: 50px;
+  background: rgba(255, 252, 247, 0.93);
+  color: var(--ink);
+}
+
+/* ============ 段階3:共有で受け取った画面 ============ */
+.share {
+  padding: 4px 14px 32px;
+}
+
+.share-title {
+  margin: 0 0 8px;
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.share-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.share-url svg {
+  flex: none;
+}
+
+.share-site {
+  flex: none;
+  font-weight: 700;
+  color: var(--brick-dark);
+}
+
+.share-url-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-body {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #fbf5ec;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.share-body-cut {
+  max-height: 11.5em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 70%, transparent);
+  mask-image: linear-gradient(#000 70%, transparent);
+}
+
+.share-section {
+  margin: 18px 0;
+}
+
+.share-section > h2 {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.share-section .search-box {
+  margin-bottom: 12px;
+}
+
+.share-section > .btn {
+  margin-top: 12px;
+}
+
+.share-actions {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.row-action {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--brick);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* 説明の文は、日本語の 言葉のまとまりで 折り返す */
+.section-note,
+.field-hint,
+.dialog-message,
+.suggest-lead,
+.search-note {
+  word-break: auto-phrase;
+}
+
+.share-section .chips + .field-hint {
+  margin: 10px 0 0;
+}
+
+/* ============ 段階3:バックアップ ============ */
+.backup .btn {
+  margin: 10px 0 4px;
+}
+
 @keyframes fade {
   from {
     opacity: 0;

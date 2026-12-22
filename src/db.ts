@@ -51,6 +51,19 @@ export async function putRecipe(r: Recipe): Promise<void> {
   await run(RECIPES, 'readwrite', (s) => s.put(r));
 }
 
+/** いくつかのレシピを まとめて保存する(バックアップの読みこみ)。とちゅうで失敗したら どれも保存しない */
+export async function putRecipes(list: Recipe[]): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(RECIPES, 'readwrite');
+    const store = tx.objectStore(RECIPES);
+    for (const r of list) store.put(r);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('保存できませんでした。'));
+  });
+}
+
 export async function deleteRecipe(id: string): Promise<void> {
   await run(RECIPES, 'readwrite', (s) => s.delete(id));
 }

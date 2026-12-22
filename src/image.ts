@@ -1,4 +1,5 @@
-import type { PhotoSet } from './types';
+import { newId } from './text';
+import type { PhotoSet, RecordImage } from './types';
 import { fetchThumbnail } from './youtube';
 
 /** 大きい写真の、長い辺の最大(px) */
@@ -6,7 +7,28 @@ export const PHOTO_LONG = 1280;
 /** 一覧の写真の、短い辺の最大(px)。2列で並べても ぼやけない大きさ */
 export const THUMB_SHORT = 480;
 
+/** 記録用の画像の、短い辺の最大(px)。スマホのスクリーンショット(横 1080)は そのままの大きさ */
+export const RECORD_SHORT = 1280;
+/** 記録用の画像の、長い辺の最大(px)。たてに長い スクリーンショットも 読めるように 大きめ */
+export const RECORD_LONG = 8000;
+/** 記録用の画像の、画素の数の最大(1600万)。スマホが 重くならないように */
+export const RECORD_AREA = 16_000_000;
+/** 記録用の画像を ならべるときの 小さい画像の、短い辺(px) */
+export const RECORD_THUMB_SHORT = 360;
+
 type Size = { w: number; h: number };
+
+/** 記録用の画像の大きさ:文字が読めるように、横はなるべく そのまま(大きくはしない) */
+export function recordSize(w: number, h: number): Size {
+  const s = Math.min(1, RECORD_SHORT / Math.min(w, h), RECORD_LONG / Math.max(w, h), Math.sqrt(RECORD_AREA / (w * h)));
+  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
+}
+
+/** 記録用の 小さい画像の大きさ */
+export function recordThumbSize(w: number, h: number): Size {
+  const s = Math.min(1, RECORD_THUMB_SHORT / Math.min(w, h), 1600 / Math.max(w, h));
+  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
+}
 
 /** 大きい写真の大きさ:長い辺を PHOTO_LONG 以下にする(大きくはしない) */
 export function photoSize(w: number, h: number): Size {
@@ -110,4 +132,18 @@ export async function youTubePhotos(videoId: string): Promise<PhotoSet | null> {
   if (!got) return null;
   const { photo, thumb } = await makePhotos(got.blob, got.mayHaveBars);
   return { photo, thumb, from: 'youtube', videoId };
+}
+
+/** 記録用の画像を作る(文字が読める大きさで残す) */
+export async function makeRecordImage(blob: Blob): Promise<RecordImage> {
+  const img = await decode(blob);
+  try {
+    const box: Box = { x: 0, y: 0, w: img.width, h: img.height };
+    const size = recordSize(img.width, img.height);
+    const image = await drawToBlob(img, box, size, 0.85);
+    const thumb = await drawToBlob(img, box, recordThumbSize(img.width, img.height), 0.78);
+    return { id: newId(), image, thumb, w: size.w, h: size.h };
+  } finally {
+    img.close();
+  }
 }

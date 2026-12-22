@@ -47,3 +47,20 @@ export async function fetchThumbnail(id: string): Promise<{ blob: Blob; mayHaveB
   }
   return null;
 }
+
+/**
+ * 動画の題名を、YouTube の公式の窓口(oEmbed)から もらう。もらえなければ null。
+ * 送るのは 動画の URL だけ。キーや ログインは いらない。
+ */
+export async function fetchVideoTitle(id: string): Promise<string | null> {
+  try {
+    const watch = `https://www.youtube.com/watch?v=${id}`;
+    const res = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch)}`, { mode: 'cors' });
+    if (!res.ok) return null;
+    const data: unknown = await res.json();
+    const title = (data as { title?: unknown })?.title;
+    return typeof title === 'string' && title.trim() ? title.trim() : null;
+  } catch {
+    return null;
+  }
+}

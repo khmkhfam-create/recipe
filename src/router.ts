@@ -1,5 +1,5 @@
 // 画面の切りかえ。URL の # のうしろで、どの画面かを決める。
-// 例: #/ = 一覧、#/r/番号 = くわしい画面、#/new = 登録、#/edit/番号 = 編集
+// 例: #/ = 一覧、#/r/番号 = くわしい画面、#/new = 登録、#/edit/番号 = 編集、#/share = 共有で受け取った
 import { useEffect, useState } from 'react';
 
 export type Route =
@@ -8,7 +8,8 @@ export type Route =
   | { name: 'new' }
   | { name: 'edit'; id: string }
   | { name: 'search' }
-  | { name: 'settings' };
+  | { name: 'settings' }
+  | { name: 'share' };
 
 export function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, '') || '/';
@@ -24,6 +25,8 @@ export function parseHash(hash: string): Route {
       return { name: 'search' };
     case 'settings':
       return { name: 'settings' };
+    case 'share':
+      return { name: 'share' };
     default:
       return { name: 'list' };
   }

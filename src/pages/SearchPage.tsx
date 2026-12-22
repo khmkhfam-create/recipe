@@ -1,6 +1,6 @@
 // さがす画面:名前・タグでさがす / 手元の材料からさがす
 import { useEffect, useMemo, type ReactNode } from 'react';
-import { Chip, RecipeImage } from '../components';
+import { Chip, RecipeRow } from '../components';
 import { IconCheck, IconClose, IconSearch } from '../icons';
 import { buttonGroups, collectTags } from '../ingredients';
 import { go } from '../router';
@@ -268,13 +268,9 @@ function IngredientSearch({ recipes, s, update }: Props) {
 
 function ResultRow({ recipe, children }: { recipe: Recipe; children?: ReactNode }) {
   return (
-    <button type="button" className="row-card" onClick={() => go(`/r/${encodeURIComponent(recipe.id)}`)}>
-      <RecipeImage blob={recipe.thumb ?? recipe.photo} name={recipe.name} className="row-photo" />
-      <span className="row-body">
-        <span className="row-name">{recipe.name}</span>
-        {children}
-      </span>
-    </button>
+    <RecipeRow recipe={recipe} onClick={() => go(`/r/${encodeURIComponent(recipe.id)}`)}>
+      {children}
+    </RecipeRow>
   );
 }
 
