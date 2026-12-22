@@ -182,6 +182,51 @@ await shot('05-list');
 await shot('05b-list-full', true);
 for (const r of await readRecipes()) if (r.url.includes('youtu')) console.log('YouTube:', r.name, JSON.stringify({ from: r.from, photo: r.photo, thumb: r.thumb }));
 
+// ---------- 3b. さがす(段階2) ----------
+await clickText('.nav-item', 'さがす');
+await page.waitForSelector('.seg');
+await shot('20-search-start');
+await page.type('.search-box input', 'おむ'); // ひらがなで カタカナの「オムライス」が出るはず
+await page.waitForSelector('.row-card');
+await shot('21-search-kana');
+const kanaNames = await page.$$eval('.row-name', (els) => els.map((e) => e.textContent));
+console.log('「おむ」でさがした結果:', kanaNames.join(' / '));
+await page.click('.search-clear');
+await clickText('.chip', '#作りおき');
+await page.waitForSelector('.row-card');
+await shot('22-search-tag');
+console.log('「#作りおき」でしぼった結果:', (await page.$$eval('.row-name', (els) => els.map((e) => e.textContent))).join(' / '));
+
+await clickText('.seg-btn', '材料から');
+await page.waitForSelector('.float-action');
+for (const i of ['卵', '玉ねぎ', '鶏もも肉']) await clickText('.chip', i);
+await shot('23-ingredients-pick');
+await clickText('.float-action .btn', 'けっかを見る');
+await page.waitForSelector('.row-card');
+await shot('24-ingredients-result');
+const rows = await page.$$eval('.row-card', (els) =>
+  els.map((e) => [e.querySelector('.row-name')?.textContent, e.querySelector('.match-badge')?.textContent, e.querySelector('.missing, .all-ok')?.textContent].join(' | ')),
+);
+console.log('材料からさがした結果:\n  ' + rows.join('\n  '));
+
+// くわしい画面に行って もどっても、結果が残っているか
+await clickText('.row-card', 'ふわとろオムライス');
+await page.waitForSelector('.detail-name');
+await page.goBack();
+await page.waitForSelector('.have-box');
+console.log('くわしい画面から もどっても 結果が残っている:', (await page.$$('.row-card')).length > 0 ? 'はい' : 'いいえ');
+
+// くわしい画面のタグを押すと、そのタグで さがす画面が開くか
+await page.goto(url + '#/', { waitUntil: 'networkidle0' });
+await clickText('.card', 'かぼちゃの煮物');
+await page.waitForSelector('.detail-name');
+await clickText('.pill-btn', '#作りおき');
+await page.waitForSelector('.row-card');
+await shot('25-tag-from-detail');
+console.log('タグから さがした結果:', (await page.$$eval('.row-name', (els) => els.map((e) => e.textContent))).join(' / '));
+await page.goto(url + '#/', { waitUntil: 'networkidle0' });
+await page.waitForSelector('.grid');
+
 // ---------- 4. 登録の画面で YouTube の URL を入れる ----------
 await page.click('.nav-add');
 await page.waitForSelector('.form');

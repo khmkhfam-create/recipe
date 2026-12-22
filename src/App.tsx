@@ -21,10 +21,10 @@ function Screens() {
   const route = useRoute();
   const { loadError } = useStore();
 
-  // 一覧以外の画面は、いちばん上から見せる(一覧は ListPage が 前の場所にもどす)
+  // 一覧とさがす以外の画面は、いちばん上から見せる(一覧とさがすは、それぞれ 前の場所にもどす)
   const key = routeKey(route);
   useLayoutEffect(() => {
-    if (key !== 'list') window.scrollTo(0, 0);
+    if (key !== 'list' && key !== 'search') window.scrollTo(0, 0);
   }, [key]);
 
   if (loadError) {

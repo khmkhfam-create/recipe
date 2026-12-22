@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ConfirmDialog, RecipeImage, useObjectUrl } from '../components';
 import { IconBack, IconClose, IconEdit, IconExternal, IconPlay, IconTrash } from '../icons';
 import { back, go } from '../router';
+import { setSearchState } from '../searchState';
 import { useStore } from '../store';
 import { formatDate, isWebUrl, siteLabel } from '../text';
 
@@ -90,8 +91,19 @@ export function DetailPage({ id }: { id: string }) {
             <h2>タグ</h2>
             <ul className="tag-list">
               {recipe.tags.map((t) => (
-                <li key={t} className="pill">
-                  #{t}
+                <li key={t}>
+                  <button
+                    type="button"
+                    className="pill pill-btn"
+                    onClick={() => {
+                      // 同じタグのレシピを さがす画面で見せる
+                      setSearchState({ mode: 'text', query: '', tags: [t] });
+                      go('/search');
+                    }}
+                    aria-label={`#${t} のレシピをさがす`}
+                  >
+                    #{t}
+                  </button>
                 </li>
               ))}
             </ul>
