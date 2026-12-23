@@ -29,13 +29,7 @@ const page = await browser.newPage();
 await page.setViewport({ width: 412, height: 915, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 const problems = [];
 page.on('pageerror', (e) => problems.push(`画面のエラー: ${e.message}`));
-// 文字を読む道具(Tesseract)の「Parameter not found」は、使わない設定の お知らせなので 数えるだけにする
-let tesseractNotes = 0;
-page.on('console', (m) => {
-  if (m.type() !== 'error') return;
-  if (/^Warning: Parameter not found/.test(m.text())) tesseractNotes++;
-  else problems.push(`画面のエラー: ${m.text()}`);
-});
+page.on('console', (m) => m.type() === 'error' && problems.push(`画面のエラー: ${m.text()}`));
 page.on('response', (r) => r.status() >= 400 && problems.push(`  ↑ ${r.status()} ${r.url()}`));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -722,7 +716,6 @@ console.log('書き足したあとの 記録の画像:', oy6.records.length, '�
 page.off('request', watchReq);
 console.log('取りに行った ところ:', [...requested].join(', '));
 
-if (tesseractNotes) console.log(`(文字を読む道具の お知らせ「Parameter not found」: ${tesseractNotes}件。こまらないもの)`);
 await browser.close();
 if (problems.length) {
   console.log('--- 見つかった問題 ---');

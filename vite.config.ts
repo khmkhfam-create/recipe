@@ -1,8 +1,7 @@
 /// <reference types="vitest/config" />
 import { createHash } from 'node:crypto';
 import { createReadStream, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join, relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -14,38 +13,70 @@ function listFiles(dir: string): string[] {
   });
 }
 
+const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+
 /**
- * 文字を読む道具(Tesseract.js)の ファイル。
+ * 文字を読む道具の ファイル(onnxruntime-web と PP-OCRv5 mobile)。
  * アプリのサイトに いっしょに置いて、スマホは ここから受け取る(ほかの会社のサイトは 使わない)。
- * 置き場所に 版の番号を入れるので、道具を新しくすると スマホも 新しいものを 受け取りなおす。
+ * 置き場所に 版と 中身の番号を入れるので、道具を新しくすると スマホも 新しいものを 受け取りなおす。
  */
 function ocrFiles() {
-  const require = createRequire(import.meta.url);
-  const pkg = (dir: string) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string };
-  const tjs = dirname(require.resolve('tesseract.js/package.json'));
-  // tesseract.js が 使う版の core を使う
-  const core = dirname(createRequire(join(tjs, 'package.json')).resolve('tesseract.js-core/package.json'));
-  const lang = dirname(require.resolve('@tesseract.js-data/jpn/package.json'));
-  const dir = `ocr/t${pkg(tjs).version}-c${pkg(core).version}-jpn${pkg(lang).version}`;
-  // 文字を読むだけの形(LSTM)の 3種類。スマホは このうち 1つだけを受け取る
-  const cores = ['tesseract-core-relaxedsimd-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js'];
-  const files: { from: string; to: string }[] = [
-    { from: join(tjs, 'dist/worker.min.js'), to: 'worker.min.js' },
-    ...cores.map((f) => ({ from: join(core, f), to: `core/${f}` })),
-    { from: join(lang, '4.0.0_best_int/jpn.traineddata.gz'), to: 'lang/jpn.traineddata.gz' },
-    { from: join(tjs, 'LICENSE.md'), to: 'LICENSE-tesseract.js.txt' },
-    { from: join(core, 'LICENSE'), to: 'LICENSE-tesseract.js-core.txt' },
+  const ort = resolve('node_modules/onnxruntime-web');
+  const ortVersion = (JSON.parse(readFileSync(join(ort, 'package.json'), 'utf8')) as { version: string }).version;
+  const models = resolve('ocr-models/pp-ocrv5-mobile');
+  const modelHash = createHash('sha256');
+  for (const f of ['det.onnx', 'rec.onnx', 'dict.json']) modelHash.update(readFileSync(join(models, f)));
+  const dir = `ocr/ort${ortVersion}-ppocrv5m-${modelHash.digest('hex').slice(0, 8)}`;
+  // big: はじめに 受け取る量を 知らせるための ファイル(この順に 受け取る)
+  const files: { from: string; to: string; big?: boolean }[] = [
+    { from: join(ort, 'dist/ort.wasm.min.mjs'), to: 'ort.wasm.min.mjs' },
+    { from: join(ort, 'dist/ort-wasm-simd-threaded.mjs'), to: 'ort-wasm-simd-threaded.mjs' },
+    { from: join(ort, 'dist/ort-wasm-simd-threaded.wasm'), to: 'ort-wasm-simd-threaded.wasm', big: true },
+    { from: join(models, 'det.onnx'), to: 'det.onnx', big: true },
+    { from: join(models, 'rec.onnx'), to: 'rec.onnx', big: true },
+    { from: join(models, 'dict.json'), to: 'dict.json', big: true },
+    { from: join(models, 'LICENSE'), to: 'LICENSE-PP-OCRv5.txt' },
   ];
   const notice = [
     'この中のファイルは、画像の文字を読むための道具です。',
-    `tesseract.js ${pkg(tjs).version} (Apache-2.0) https://github.com/naptha/tesseract.js`,
-    `tesseract.js-core ${pkg(core).version} (Apache-2.0) https://github.com/naptha/tesseract.js-core`,
-    `jpn.traineddata: tessdata_best (Apache-2.0) https://github.com/tesseract-ocr/tessdata_best ,`,
-    `  @tesseract.js-data/jpn ${pkg(lang).version} (MIT) から`,
+    '',
+    `onnxruntime-web ${ortVersion} (MIT) https://github.com/microsoft/onnxruntime`,
+    '  ort.wasm.min.mjs, ort-wasm-simd-threaded.mjs, ort-wasm-simd-threaded.wasm',
+    '',
+    'MIT License',
+    '',
+    'Copyright (c) Microsoft Corporation',
+    '',
+    MIT,
+    '',
+    'PP-OCRv5 mobile (Apache-2.0, Copyright (c) PaddlePaddle Authors) https://github.com/PaddlePaddle/PaddleOCR',
+    '  det.onnx: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx',
+    '  rec.onnx, dict.json: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx',
+    '  dict.json は inference.yml の character_dict を JSON にしたもの',
+    '  約束の文: LICENSE-PP-OCRv5.txt',
     '',
   ].join('\n');
-  return { dir, files, notice };
+  const big = files.filter((f) => f.big).map((f) => ({ path: f.to, size: statSync(f.from).size }));
+  return { dir, files, notice, big };
 }
+
+const MIME: Record<string, string> = { mjs: 'text/javascript', wasm: 'application/wasm', json: 'application/json', txt: 'text/plain; charset=utf-8' };
 
 /** 文字を読む道具を、dist/ocr/… に置く(開発のときは node_modules から そのまま出す) */
 function ocrAssets(ocr: ReturnType<typeof ocrFiles>): Plugin {
@@ -56,7 +87,7 @@ function ocrAssets(ocr: ReturnType<typeof ocrFiles>): Plugin {
         const path = decodeURIComponent((req.url ?? '').split('?')[0]);
         const f = ocr.files.find((x) => path.endsWith(`/${ocr.dir}/${x.to}`));
         if (!f) return next();
-        res.setHeader('Content-Type', f.to.endsWith('.js') ? 'text/javascript' : 'application/octet-stream');
+        res.setHeader('Content-Type', MIME[f.to.split('.').pop() ?? ''] ?? 'application/octet-stream');
         createReadStream(f.from).pipe(res);
       });
     },
@@ -116,6 +147,7 @@ export default defineConfig({
   plugins: [react(), ocrAssets(ocr), serviceWorker(ocr.dir)],
   define: {
     __OCR_DIR__: JSON.stringify(ocr.dir),
+    __OCR_FILES__: JSON.stringify(ocr.big),
   },
   test: {
     include: ['tests/**/*.test.ts'],

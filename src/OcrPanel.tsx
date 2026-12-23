@@ -1,7 +1,7 @@
 // 記録の画像から 文字を読んで、確かめてから 欄に入れる ところ(登録・編集の画面の中)
 import { useEffect, useRef, useState } from 'react';
 import { Chip } from './components';
-import { ocrErrorMessage, readTextFromImages, type OcrStatus } from './ocr';
+import { OCR_MB, ocrErrorMessage, readTextFromImages, type OcrStatus } from './ocr';
 import { defaultPlace, lineCount, ocrPatch, ocrSplit, type OcrPlace } from './ocrText';
 import { FIELD_LABEL } from './share';
 
@@ -9,13 +9,16 @@ type Texts = { ingredientsText: string; steps: string; memo: string };
 
 function statusText(s: OcrStatus | null): string {
   if (!s || s.kind === 'prepare') {
-    return s?.first ? '読むための道具を 受け取っています…（はじめての1回だけ。約6MB）' : '読む準備をしています…';
+    if (!s?.first) return '読む準備をしています…';
+    const mb = Math.round(s.ratio * OCR_MB);
+    return `読むための道具を 受け取っています…（はじめての1回だけ。${mb} / 約${OCR_MB}MB）`;
   }
   return s.total > 1 ? `文字を読んでいます…（${s.index + 1}/${s.total}枚目）` : '文字を読んでいます…';
 }
 
 function progress(s: OcrStatus | null): number {
-  if (!s || s.kind === 'prepare') return 0;
+  if (!s) return 0;
+  if (s.kind === 'prepare') return s.first ? s.ratio : 0;
   return (s.index + s.ratio) / s.total;
 }
 

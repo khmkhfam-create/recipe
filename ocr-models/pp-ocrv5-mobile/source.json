@@ -1,0 +1,18 @@
+{
+  "name": "PP-OCRv5 mobile",
+  "license": "Apache-2.0",
+  "files": {
+    "det.onnx": {
+      "from": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/blob/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx",
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
+    },
+    "rec.onnx": {
+      "from": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/blob/ed152b8b495f84de93cda5709d768548a9127622/inference.onnx",
+      "sha256": "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092"
+    },
+    "dict.json": {
+      "from": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/blob/ed152b8b495f84de93cda5709d768548a9127622/inference.yml",
+      "note": "PostProcess.character_dict を そのまま JSON の配列にした"
+    }
+  }
+}

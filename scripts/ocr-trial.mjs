@@ -1,11 +1,13 @@
-// 段階5のためし: レシピのスクショに似た画像を作って、Tesseract.js で どのくらい読めるかを調べる。
-// つかいかた: node scripts/ocr-trial.mjs
+// 段階5のためし: レシピのスクショに似た画像を作って、アプリの「文字を読む」(src/ocr.ts)で どのくらい読めるかを調べる。
+// つかいかた: node scripts/ocr-trial.mjs   (KINDS=raw,jpeg で 記録の画像と同じ JPEG でも ためす)
 // 画像と結果は screenshots/ocr-trial/ に入る(公開しない)。レシピの文は ためし用に作ったもの。
+// screenshots/ocr-trial/real/truth.json があれば、そこに書いた 本物のスクショも いっしょに読む(公開しない)。
+//   形: { "ファイル名": ["正しい行", ...], ... }
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { createWorker } from 'tesseract.js';
+import { createServer } from 'vite';
 
 const outDir = resolve('screenshots/ocr-trial');
 mkdirSync(outDir, { recursive: true });
@@ -73,54 +75,66 @@ const cases = [
   { id: 'E', name: '長いスクショ', html: site(true), full: true, truth: ['ふわとろ親子丼', ...oyako.ing.map(([n, q]) => n + q), ...oyako.steps, ...extraSteps] },
 ];
 
-// ---------- 画像を作る(そのままと、白黒にして 黒い画面は 白黒を反転したもの) ----------
+// ---------- 画像を作る(そのままと、記録の画像と同じ JPEG) ----------
 const browser = await puppeteer.launch({ executablePath, headless: true });
 const page = await browser.newPage();
 await page.setViewport({ width: 412, height: 915, deviceScaleFactor: 2.625, isMobile: true });
 for (const c of cases) {
   await page.setContent('<meta name="viewport" content="width=device-width,initial-scale=1">' + c.html, { waitUntil: 'load' });
   c.raw = Buffer.from(await page.screenshot({ type: 'png', fullPage: !!c.full }));
+  c.jpeg = Buffer.from(await page.screenshot({ type: 'jpeg', quality: 85, fullPage: !!c.full }));
+  c.type = { raw: 'image/png', jpeg: 'image/jpeg' };
   writeFileSync(join(outDir, `${c.id}-raw.png`), c.raw);
-  const prepped = await page.evaluate(async (b64) => {
-    const img = new Image();
-    img.src = 'data:image/png;base64,' + b64;
-    await img.decode();
-    const cv = document.createElement('canvas');
-    cv.width = img.width;
-    cv.height = img.height;
-    const x = cv.getContext('2d');
-    x.drawImage(img, 0, 0);
-    const d = x.getImageData(0, 0, cv.width, cv.height);
-    const a = d.data;
-    let sum = 0;
-    for (let i = 0; i < a.length; i += 4) sum += 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2];
-    const dark = sum / (a.length / 4) < 128;
-    for (let i = 0; i < a.length; i += 4) {
-      const g = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2];
-      a[i] = a[i + 1] = a[i + 2] = dark ? 255 - g : g;
-    }
-    x.putImageData(d, 0, 0);
-    const jpeg = await new Promise((res) => {
-      const c2 = document.createElement('canvas');
-      c2.width = img.width;
-      c2.height = img.height;
-      c2.getContext('2d').drawImage(img, 0, 0);
-      res(c2.toDataURL('image/jpeg', 0.85));
-    });
-    return { url: cv.toDataURL('image/png'), jpeg, dark, w: cv.width, h: cv.height };
-  }, c.raw.toString('base64'));
-  c.jpeg = Buffer.from(prepped.jpeg.split(',')[1], 'base64');
-  c.prep = Buffer.from(prepped.url.split(',')[1], 'base64');
-  c.size = `${prepped.w}×${prepped.h}`;
-  c.dark = prepped.dark;
-  writeFileSync(join(outDir, `${c.id}-prep.png`), c.prep);
 }
-await browser.close();
 
-// ---------- 読む ----------
+// 本物のスクショ(あれば)
+const realDir = join(outDir, 'real');
+if (existsSync(join(realDir, 'truth.json'))) {
+  const truth = JSON.parse(readFileSync(join(realDir, 'truth.json'), 'utf8'));
+  for (const [file, lines] of Object.entries(truth)) {
+    const buf = readFileSync(join(realDir, file));
+    const type = extname(file) === '.png' ? 'image/png' : 'image/jpeg';
+    cases.push({ id: file, name: '本物', truth: lines, raw: buf, type: { raw: type }, real: true });
+  }
+}
+
+// ---------- 読む(アプリと同じ src/ocr.ts を、開発用の サーバーで 動かす) ----------
+const server = await createServer({ server: { port: 5181, strictPort: true }, logLevel: 'warn' });
+await server.listen();
+const problems = [];
+page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
+page.on('pageerror', (e) => problems.push(e.message));
+await page.goto('http://localhost:5181/', { waitUntil: 'load' });
+const readInPage = (b64, type) =>
+  page.evaluate(
+    async (b64, type) => {
+      const m = await import('/src/ocr.ts');
+      const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      const t0 = performance.now();
+      let boxes = [];
+      const text = await m.readTextFromImages([new Blob([bytes], { type })], () => {}, undefined, (b) => (boxes = b));
+      return { text, boxes, sec: (performance.now() - t0) / 1000 };
+    },
+    b64,
+    type,
+  );
+
+// はじめの1回は 道具の用意(受け取りと 読みこみ)の時間を はかる
+const tiny = await page.evaluate(async () => {
+  const c = document.createElement('canvas');
+  c.width = 200;
+  c.height = 60;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, 200, 60);
+  x.fillStyle = '#000';
+  x.font = '32px sans-serif';
+  x.fillText('てすと', 10, 42);
+  return c.toDataURL('image/png').split(',')[1];
+});
+console.log(`準備(道具を 受け取って 読みこむ): ${(await readInPage(tiny, 'image/png')).sec.toFixed(1)}秒`);
+
 const norm = (s) => s.normalize('NFKC').replace(/\s+/g, '');
-// 日本語の文字のあいだに入る すき間をとる
-const tidy = (s) => s.replace(/(?<=[^\x00-\x7F])[ \t]+(?=[^\x00-\x7F])/g, '').replace(/(?<=[^\x00-\x7F])[ \t]+(?=[0-9])|(?<=[0-9])[ \t]+(?=[^\x00-\x7F])/g, '');
 // 文のどこかに いちばん近い形で入っているか(はじめと終わりは自由)
 const nearest = (t, text) => {
   const m = t.length;
@@ -137,22 +151,14 @@ const nearest = (t, text) => {
   return Math.min(...prev);
 };
 
-const t0 = Date.now();
-const worker = await createWorker('jpn', 1, {
-  langPath: resolve('node_modules/@tesseract.js-data/jpn/4.0.0_best_int'),
-  gzip: true,
-  cacheMethod: 'none',
-});
-console.log(`準備: ${((Date.now() - t0) / 1000).toFixed(1)}秒`);
-
 const report = [];
 for (const c of cases) {
-  for (const kind of process.env.KINDS ? process.env.KINDS.split(',') : ['raw', 'prep']) {
-    const s = Date.now();
-    const { data } = await worker.recognize(c[kind]);
-    const sec = (Date.now() - s) / 1000;
-    const text = tidy(data.text);
+  const kinds = (process.env.KINDS ? process.env.KINDS.split(',') : ['raw']).filter((k) => c[k]);
+  for (const kind of kinds) {
+    const { text, boxes, sec } = await readInPage(c[kind].toString('base64'), c.type[kind]);
     writeFileSync(join(outDir, `${c.id}-${kind}.txt`), text);
+    // 見つけた 文字の四角(どう行に ならべたかを 調べるとき用)
+    writeFileSync(join(outDir, `${c.id}-${kind}-boxes.json`), JSON.stringify(boxes.map((b) => ({ ...b, conf: Math.round(b.conf), x0: Math.round(b.x0), y0: Math.round(b.y0), x1: Math.round(b.x1), y1: Math.round(b.y1) }))));
     const flat = norm(text);
     let total = 0;
     let wrong = 0;
@@ -167,9 +173,11 @@ for (const c of cases) {
       else bad.push(`${line}（${d}文字ちがう）`);
     }
     const acc = ((1 - wrong / total) * 100).toFixed(1);
-    report.push({ id: c.id, name: c.name, kind, size: c.size, sec: sec.toFixed(1), acc, perfect: `${perfect}/${c.truth.length}`, bad });
-    console.log(`${c.id} ${c.name} ${({ raw: 'そのまま', prep: '白黒', jpeg: 'JPEG' })[kind]} ${c.size}: 正しい文字 ${acc}% / 全部合った行 ${perfect}/${c.truth.length} / ${sec.toFixed(1)}秒`);
+    report.push({ id: c.id, name: c.name, kind, sec: sec.toFixed(1), acc, perfect: `${perfect}/${c.truth.length}`, bad });
+    console.log(`${c.id} ${c.name} ${({ raw: 'そのまま', jpeg: 'JPEG' })[kind]}: 正しい文字 ${acc}% / 全部合った行 ${perfect}/${c.truth.length} / ${sec.toFixed(1)}秒`);
   }
 }
-await worker.terminate();
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
+if (problems.length) console.log('画面のエラー:\n' + problems.join('\n'));
+await browser.close();
+await server.close();
