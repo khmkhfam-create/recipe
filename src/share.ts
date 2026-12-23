@@ -8,6 +8,8 @@ export interface Shared {
   title: string;
   text: string;
   url: string;
+  /** 画像(スクリーンショットなど) */
+  images?: Blob[];
 }
 
 /** アドレスの ?title=…&text=…&url=… から、共有されたものを取り出す。なければ null */
@@ -20,17 +22,53 @@ export function readShareParams(search: string): Shared | null {
 // ---------- アプリが開いたときに、共有されたものを 1回だけ受け取る ----------
 
 let pending: Shared | null = null;
+/** sw.js が しまっておいた 共有のものを 取り出しているところ */
+let loading: Promise<void> | null = null;
+
+/** sw.js が しまっておいた 共有のもの(画像も)を 取り出して、しまった場所は 空にする */
+async function takeSharedFromCache(): Promise<Shared | null> {
+  if (!('caches' in window) || !(await caches.has('recipe-cho-share'))) return null;
+  const cache = await caches.open('recipe-cho-share');
+  try {
+    const metaRes = await cache.match('./shared/meta');
+    if (!metaRes) return null;
+    const meta = (await metaRes.json()) as { title?: string; text?: string; url?: string; count?: number };
+    const images: Blob[] = [];
+    for (let i = 0; i < (meta.count ?? 0); i++) {
+      const r = await cache.match(`./shared/${i}`);
+      if (r) images.push(await r.blob());
+    }
+    const s: Shared = { title: meta.title ?? '', text: meta.text ?? '', url: meta.url ?? '', images };
+    return s.title.trim() || s.text.trim() || s.url.trim() || images.length ? s : null;
+  } finally {
+    for (const k of await cache.keys()) await cache.delete(k);
+  }
+}
 
 /** アプリが開いたときに呼ぶ。共有で開いたなら、受け取って「共有の画面」にする */
 export function captureShare(): void {
-  const s = readShareParams(location.search);
-  if (!s) return;
-  pending = s;
+  if (new URLSearchParams(location.search).get('shared') === '1') {
+    // 画像つきの共有は、sw.js が しまっておいたものを 取り出す
+    loading = takeSharedFromCache()
+      .then((s) => {
+        pending = s;
+      })
+      .catch(() => {})
+      .finally(() => {
+        loading = null;
+      });
+  } else {
+    const s = readShareParams(location.search);
+    if (!s) return;
+    pending = s;
+  }
   // アドレスから ?… を消す(開き直したときに、もう一度 受け取らないように)
   history.replaceState({ depth: 0 }, '', location.pathname + '#/share');
 }
 
 export const getPendingShare = (): Shared | null => pending;
+/** 共有のものを 取り出している途中なら、終わるまで待てる Promise */
+export const sharePending = (): Promise<void> | null => loading;
 
 /** テスト用 */
 export function setPendingShare(s: Shared | null): void {
@@ -47,6 +85,8 @@ export interface NewDraft {
   ingredientsText: string;
   steps: string;
   memo: string;
+  /** 記録の画像にして、文字を読む 画像 */
+  images?: Blob[];
 }
 
 let draft: NewDraft | null = null;
@@ -54,6 +94,21 @@ export const setNewDraft = (d: NewDraft | null): void => {
   draft = d;
 };
 export const peekNewDraft = (): NewDraft | null => draft;
+
+// ---------- 編集の画面を開いたら すぐ 文字を読む ----------
+
+/** どのレシピの、どの記録の画像を読むか */
+export interface OcrRequest {
+  recipeId: string;
+  recordIds: string[];
+  /** 記録の画像にする前の もとの画像(あれば こちらを読む。recordIds と同じ順) */
+  originals?: Blob[];
+}
+let ocrRequest: OcrRequest | null = null;
+export const setOcrRequest = (r: OcrRequest | null): void => {
+  ocrRequest = r;
+};
+export const peekOcrRequest = (): OcrRequest | null => ocrRequest;
 
 // ---------- URL ----------
 

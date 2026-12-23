@@ -14,8 +14,10 @@
     "icons": "powershell -ExecutionPolicy Bypass -File scripts/make-icons.ps1"
   },
   "dependencies": {
+    "@tesseract.js-data/jpn": "^1.0.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

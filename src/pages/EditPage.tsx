@@ -1,13 +1,14 @@
 // 登録・編集の画面
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Chip, ConfirmDialog, RecordThumb, useObjectUrl } from '../components';
-import { IconClose, IconImage, IconPlay } from '../icons';
+import { IconClose, IconImage, IconPlay, IconScanText } from '../icons';
 import { makePhotos, makeRecordImage, youTubePhotos } from '../image';
 import { buttonGroups, tagChoices } from '../ingredients';
 import { IngredientPicker, TagPicker } from '../pickers';
 import { back, go } from '../router';
 import { findIngredients, ingredientKey } from '../search';
-import { cleanUrl, cleanVideoTitle, fillFromDescription, peekNewDraft, setNewDraft } from '../share';
+import { OcrPanel } from '../OcrPanel';
+import { cleanUrl, cleanVideoTitle, fillFromDescription, peekNewDraft, peekOcrRequest, setNewDraft, setOcrRequest } from '../share';
 import { useStore } from '../store';
 import { addUnique, extractUrl, isWebUrl, newId, normalize } from '../text';
 import type { PhotoSet, Recipe, RecordImage } from '../types';
@@ -56,6 +57,12 @@ function RecipeForm({ original }: { original?: Recipe }) {
   // 共有から来たときに 入れておくもの(新しく登録するときだけ)
   const [draft] = useState(() => (original ? null : peekNewDraft()));
   useEffect(() => setNewDraft(null), []);
+  // くわしい画面や 共有から「文字を読む」と言われて来たとき(編集のときだけ)
+  const [ocrRequest] = useState(() => {
+    const r = peekOcrRequest();
+    return original && r?.recipeId === original.id ? r : null;
+  });
+  useEffect(() => setOcrRequest(null), []);
   const [name, setName] = useState(original?.name ?? draft?.name ?? '');
   const [url, setUrl] = useState(original?.url ?? draft?.url ?? '');
   const [photo, setPhoto] = useState<PhotoSet | null>(() => firstPhoto(original));
@@ -68,6 +75,18 @@ function RecipeForm({ original }: { original?: Recipe }) {
   const [recordBusy, setRecordBusy] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
   const recordRef = useRef<HTMLInputElement>(null);
+  /** 記録の画像にする前の もとの画像(この画面で 足したものだけ)。文字は こちらのほうが よく読める */
+  const originals = useRef(new Map<string, Blob>());
+  /** 文字を読む画像(もとの画像が なければ 記録の画像) */
+  const imagesToRead = (list: RecordImage[]) => list.map((r) => originals.current.get(r.id) ?? r.image);
+  /** 文字を読んでいる 画像(読んでいないときは null) */
+  const [ocrImages, setOcrImages] = useState<Blob[] | null>(() => {
+    if (!ocrRequest) return null;
+    const list = (original?.records ?? []).filter((r) => ocrRequest.recordIds.includes(r.id));
+    return list.map((r) => ocrRequest.originals?.[ocrRequest.recordIds.indexOf(r.id)] ?? r.image);
+  });
+  /** 読んだ文字を入れた あとの お知らせ */
+  const [ocrNote, setOcrNote] = useState<string | null>(null);
   /** 自動で入れた料理名(YouTube の題名 など)。この名前のままなら、また自動で入れかえてよい */
   const autoName = useRef<string | null>(draft?.autoName && draft.name ? draft.name : null);
   const [titleFromVideo, setTitleFromVideo] = useState(false);
@@ -229,6 +248,32 @@ function RecipeForm({ original }: { original?: Recipe }) {
     }
   };
 
+  // 共有で受け取った画像は、記録の画像にしてから すぐ 文字を読む
+  const draftImagesStarted = useRef(false);
+  useEffect(() => {
+    const images = draft?.images;
+    if (!images?.length || draftImagesStarted.current) return;
+    draftImagesStarted.current = true;
+    void (async () => {
+      const added: RecordImage[] = [];
+      let failed = 0;
+      for (let i = 0; i < images.length; i++) {
+        setRecordBusy(images.length > 1 ? `画像を準備しています…（${i + 1}/${images.length}）` : '画像を準備しています…');
+        try {
+          const r = await makeRecordImage(images[i]);
+          originals.current.set(r.id, images[i]);
+          added.push(r);
+        } catch {
+          failed++;
+        }
+      }
+      setRecords((cur) => [...cur, ...added]);
+      setRecordBusy(null);
+      if (failed) setRecordError(`${failed}枚の画像を 読みこめませんでした。`);
+      if (added.length) setOcrImages(imagesToRead(added));
+    })();
+  }, [draft]);
+
   const onPickRecords = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = [...(e.target.files ?? [])];
     e.target.value = '';
@@ -239,6 +284,7 @@ function RecipeForm({ original }: { original?: Recipe }) {
       setRecordBusy(files.length > 1 ? `画像を準備しています…（${i + 1}/${files.length}）` : '画像を準備しています…');
       try {
         const r = await makeRecordImage(files[i]);
+        originals.current.set(r.id, files[i]);
         setRecords((cur) => [...cur, r]);
       } catch {
         failed++;
@@ -427,6 +473,34 @@ function RecipeForm({ original }: { original?: Recipe }) {
             </button>
           )}
           {recordError && <p className="field-error">{recordError}</p>}
+          {records.length > 0 && !recordBusy && !ocrImages && (
+            <button
+              type="button"
+              className="btn btn-sub btn-full ocr-start"
+              onClick={() => {
+                setOcrNote(null);
+                setOcrImages(imagesToRead(records));
+              }}
+            >
+              <IconScanText size={20} />
+              画像から文字を読む
+            </button>
+          )}
+          {ocrImages && (
+            <OcrPanel
+              images={ocrImages}
+              getTexts={() => latestText.current}
+              onApply={(patch, note) => {
+                if (patch.ingredientsText !== undefined) setIngredientsText(patch.ingredientsText);
+                if (patch.steps !== undefined) setSteps(patch.steps);
+                if (patch.memo !== undefined) setMemo(patch.memo);
+                setOcrImages(null);
+                setOcrNote(note);
+              }}
+              onClose={() => setOcrImages(null)}
+            />
+          )}
+          {ocrNote && <p className="video-note ocr-note">{ocrNote}</p>}
         </Field>
 
         <Field label="タグ">

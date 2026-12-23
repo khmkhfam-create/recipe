@@ -1,7 +1,8 @@
 // 共有で受け取った画面:新しく登録するか、登録ずみのレシピに書き足すかを えらぶ
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Chip, RecipeRow } from '../components';
+import { Chip, RecipeRow, useObjectUrl } from '../components';
 import { IconClose, IconLink, IconSearch } from '../icons';
+import { makeRecordImage } from '../image';
 import { go } from '../router';
 import { kanaKey, searchByText } from '../search';
 import {
@@ -13,8 +14,10 @@ import {
   getPendingShare,
   guessField,
   setNewDraft,
+  setOcrRequest,
   setPendingShare,
   sharedBody,
+  sharePending,
   splitRecipeText,
   type Shared,
 } from '../share';
@@ -43,10 +46,31 @@ function analyze(s: Shared) {
   const body = sharedBody(s);
   const split = body ? splitRecipeText(body) : null;
   const place: Place = split ? 'split' : guessField(body);
-  return { url, body, split, place, title: cleanTitle(s.title) };
+  return { url, body, split, place, title: cleanTitle(s.title), images: s.images ?? [] };
+}
+
+function SharedImage({ blob, n }: { blob: Blob; n: number }) {
+  const src = useObjectUrl(blob);
+  return <li className="share-image">{src && <img src={src} alt={`受け取った画像 ${n}枚目`} />}</li>;
 }
 
 export function SharePage() {
+  // 画像つきの共有は、受け取ったものを 取り出し終わるまで 待つ
+  const [waiting, setWaiting] = useState(() => sharePending() !== null);
+  useEffect(() => {
+    const p = sharePending();
+    if (!p) return;
+    let alive = true;
+    void p.finally(() => alive && setWaiting(false));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (waiting) return <p className="loading">受け取っています…</p>;
+  return <ShareContent />;
+}
+
+function ShareContent() {
   const { recipes, saveRecipe, showToast } = useStore();
   const shared = getPendingShare();
   const info = useMemo(() => (shared ? analyze(shared) : null), [shared]);
@@ -79,7 +103,7 @@ export function SharePage() {
         p.memo = '';
       } else if (isSameName(p.memo, name)) p.memo = '';
     }
-    setNewDraft({ name, autoName: true, url: info.url, ...p });
+    setNewDraft({ name, autoName: true, url: info.url, ...p, images: info.images });
     setPendingShare(null);
     go('/new', { replace: true });
   };
@@ -88,7 +112,7 @@ export function SharePage() {
   const autoStarted = useRef(false);
   useEffect(() => {
     if (!recipes || !info || autoStarted.current) return;
-    if (!info.body && matches.length === 0) {
+    if (!info.body && info.images.length === 0 && matches.length === 0) {
       autoStarted.current = true;
       startNew();
     }
@@ -118,25 +142,44 @@ export function SharePage() {
     setBusy(true);
     const p = pieces();
     if (place === 'split' && isSameName(p.memo, r.name)) p.memo = '';
-    const updated: Recipe = {
-      ...r,
-      ingredientsText: appendText(r.ingredientsText, p.ingredientsText),
-      steps: appendText(r.steps, p.steps),
-      memo: appendText(r.memo, p.memo),
-      updatedAt: Date.now(),
-    };
-    const where = (Object.keys(FIELD_LABEL) as TextField[]).filter((k) => p[k].trim()).map((k) => FIELD_LABEL[k]);
     try {
+      // 画像は 記録の画像にして 足す(あとで 編集の画面で 文字を読む)
+      const added = [];
+      const originals: Blob[] = [];
+      for (const img of info.images) {
+        try {
+          added.push(await makeRecordImage(img));
+          originals.push(img);
+        } catch {
+          // 読みこめない画像は とばす
+        }
+      }
+      const updated: Recipe = {
+        ...r,
+        ingredientsText: appendText(r.ingredientsText, p.ingredientsText),
+        steps: appendText(r.steps, p.steps),
+        memo: appendText(r.memo, p.memo),
+        records: [...(r.records ?? []), ...added],
+        updatedAt: Date.now(),
+      };
+      const where = (Object.keys(FIELD_LABEL) as TextField[]).filter((k) => p[k].trim()).map((k) => FIELD_LABEL[k]);
+      if (added.length) where.push('記録の画像');
       await saveRecipe(updated);
       showToast(`${where.join('・')}に 書き足しました`);
       setPendingShare(null);
-      go(`/r/${encodeURIComponent(r.id)}`, { replace: true });
+      if (added.length) {
+        // 足した画像の 文字を、編集の画面で すぐ読む
+        setOcrRequest({ recipeId: r.id, recordIds: added.map((a) => a.id), originals });
+        go(`/edit/${encodeURIComponent(r.id)}`, { replace: true });
+      } else go(`/r/${encodeURIComponent(r.id)}`, { replace: true });
     } catch {
       setBusy(false);
       showToast('保存できませんでした。もう一度ためしてください');
     }
   };
 
+  /** 書き足すものが あるか(文か 画像) */
+  const hasContent = !!info.body || info.images.length > 0;
   const places: Place[] = info.split ? ['split', 'ingredientsText', 'steps', 'memo'] : ['ingredientsText', 'steps', 'memo'];
   const long = info.body.length > 160 || info.body.split('\n').length > 6;
   const list = query.trim() ? searchByText(recipes, query, []) : recipes;
@@ -159,6 +202,17 @@ export function SharePage() {
               <span className="share-site">{siteLabel(info.url) || 'リンク'}</span>
               <span className="share-url-text">{info.url}</span>
             </p>
+          )}
+          {info.images.length > 0 && (
+            <>
+              <p className="share-images-lead">画像 {info.images.length}枚</p>
+              <ul className="share-images">
+                {info.images.map((b, i) => (
+                  <SharedImage key={i} blob={b} n={i + 1} />
+                ))}
+              </ul>
+              <p className="field-hint">登録すると「記録の画像」に入り、画像の文字を読みます。</p>
+            </>
           )}
           {info.body && (
             <>
@@ -190,8 +244,8 @@ export function SharePage() {
             <ul className="result-list">
               {matches.map((r) => (
                 <li key={r.id}>
-                  <RecipeRow recipe={r} onClick={() => (info.body ? void append(r) : go(`/r/${encodeURIComponent(r.id)}`, { replace: true }))}>
-                    <span className="row-action">{info.body ? 'このレシピに書き足す' : 'このレシピを見る'}</span>
+                  <RecipeRow recipe={r} onClick={() => (hasContent ? void append(r) : go(`/r/${encodeURIComponent(r.id)}`, { replace: true }))}>
+                    <span className="row-action">{hasContent ? 'このレシピに書き足す' : 'このレシピを見る'}</span>
                   </RecipeRow>
                 </li>
               ))}
@@ -204,7 +258,7 @@ export function SharePage() {
             <button type="button" className={`btn btn-big btn-full ${matches.length ? 'btn-sub' : 'btn-main'}`} onClick={startNew}>
               {matches.length ? 'べつのレシピとして 新しく登録' : '新しいレシピとして登録'}
             </button>
-            {info.body && recipes.length > 0 && (
+            {(info.body || info.images.length > 0) && recipes.length > 0 && (
               <button type="button" className="btn btn-sub btn-big btn-full" onClick={() => setPicking(true)}>
                 {matches.length ? 'ほかのレシピに書き足す' : '登録ずみのレシピに書き足す'}
               </button>

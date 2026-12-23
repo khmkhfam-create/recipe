@@ -97,6 +97,14 @@ export const IconLink = ({ size }: P) => (
   </Svg>
 );
 
+/** 画像の文字を読む(四すみの かぎと、文字の線) */
+export const IconScanText = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
+    <path d="M8 9h8M8 12h8M8 15h5" />
+  </Svg>
+);
+
 /** 写真がないときに出す、おわんの絵 */
 export const BowlArt = ({ size = 64 }: P) => (
   <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">

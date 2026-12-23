@@ -1,11 +1,11 @@
 // くわしい画面:大きな写真、レシピを見るボタン、材料、作り方、記録の画像、タグ、メモ
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog, RecipeImage, RecordThumb, useBackToClose, useObjectUrl } from '../components';
-import { IconBack, IconClose, IconEdit, IconExternal, IconPlay, IconTrash } from '../icons';
+import { IconBack, IconClose, IconEdit, IconExternal, IconPlay, IconScanText, IconTrash } from '../icons';
 import { back, go } from '../router';
 import { setSearchState } from '../searchState';
 import { useStore } from '../store';
-import { fillFromDescription } from '../share';
+import { fillFromDescription, setOcrRequest } from '../share';
 import { formatDate, isWebUrl, siteLabel } from '../text';
 import type { RecordImage } from '../types';
 import { youTubeId } from '../youtube';
@@ -41,6 +41,13 @@ export function DetailPage({ id }: { id: string }) {
 
   const videoId = youTubeId(recipe.url);
   const canFillFromVideo = !!videoId && youtubeKey !== '' && !recipe.ingredientsText && !recipe.steps;
+  // 記録の画像があって、材料も作り方も まだないときは、画像の文字を読めるようにする
+  const records = recipe.records ?? [];
+  const canReadRecords = records.length > 0 && !recipe.ingredientsText && !recipe.steps;
+  const readRecords = () => {
+    setOcrRequest({ recipeId: recipe.id, recordIds: records.map((r) => r.id) });
+    go(`/edit/${encodeURIComponent(recipe.id)}`);
+  };
 
   /** 動画の説明から、材料と作り方を入れて 保存する */
   const fillFromVideo = async () => {
@@ -115,6 +122,15 @@ export function DetailPage({ id }: { id: string }) {
               </button>
             )}
             {video.note && <p className="field-hint">{video.note}</p>}
+          </div>
+        )}
+
+        {canReadRecords && (
+          <div className="video-fill">
+            <button type="button" className="btn btn-sub btn-big btn-full" onClick={readRecords}>
+              <IconScanText size={22} />
+              記録の画像から 文字を読む
+            </button>
           </div>
         )}
 

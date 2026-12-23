@@ -29,7 +29,13 @@ const page = await browser.newPage();
 await page.setViewport({ width: 412, height: 915, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 const problems = [];
 page.on('pageerror', (e) => problems.push(`画面のエラー: ${e.message}`));
-page.on('console', (m) => m.type() === 'error' && problems.push(`画面のエラー: ${m.text()}`));
+// 文字を読む道具(Tesseract)の「Parameter not found」は、使わない設定の お知らせなので 数えるだけにする
+let tesseractNotes = 0;
+page.on('console', (m) => {
+  if (m.type() !== 'error') return;
+  if (/^Warning: Parameter not found/.test(m.text())) tesseractNotes++;
+  else problems.push(`画面のエラー: ${m.text()}`);
+});
 page.on('response', (r) => r.status() >= 400 && problems.push(`  ↑ ${r.status()} ${r.url()}`));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -580,6 +586,143 @@ await shot('14-settings', true);
 await page.goto(url + '#/search', { waitUntil: 'networkidle0' });
 await shot('15-search');
 
+// ---------- 7. 画像の文字を読む(段階5) ----------
+// ためし用に作ったスクショ(レシピの文も ためし用)
+const FONT = "font-family: 'Noto Sans JP', 'Yu Gothic UI', 'Meiryo', sans-serif;";
+const instaHtml = `<body style="margin:0;background:#fff;color:#111;${FONT}font-size:15px;line-height:1.45">
+  <div style="padding:10px 12px"><b>oishii_gohan_kitchen</b></div>
+  <div style="height:330px;background:radial-gradient(circle at 30% 40%,#e9b97a,#a0522d 60%,#5a2e12)"></div>
+  <div style="padding:8px 12px;font-size:22px;letter-spacing:12px">♡ ◯ ➤</div>
+  <div style="padding:4px 12px 0"><b>oishii_gohan_kitchen</b> 【鶏むね肉の甘辛だれ】<br>しっとり やわらかで ごはんが進む！<br><br>【材料】2人分<br>鶏むね肉 1枚（300g）<br>片栗粉 大さじ1<br>しょうゆ 大さじ2<br>みりん 大さじ2<br>砂糖 小さじ2<br><br>【作り方】<br>①鶏むね肉を そぎ切りにして、片栗粉をまぶす。<br>②フライパンに油を熱して、両面を焼く。<br>③しょうゆ、みりん、砂糖を入れて、からめたら完成。<br><br><span style="color:#00376b">#鶏むね肉 #おうちごはん</span></div>
+  </body>`;
+const rows5 = [['鶏もも肉', '200g'], ['玉ねぎ', '1/2個'], ['卵', '3個'], ['ごはん', 'どんぶり2杯分'], ['だし汁', '150ml'], ['しょうゆ', '大さじ2'], ['みりん', '大さじ2']];
+const steps5 = ['玉ねぎは うす切り、鶏もも肉は ひと口大に切る。', '鍋に だし汁と調味料を入れて にたて、玉ねぎと鶏肉を入れて 5分にる。', 'とき卵を まわし入れ、ふたをして 30秒で火を止める。', 'ごはんに のせて できあがり。'];
+const longHtml = `<body style="margin:0;background:#fffaf3;color:#3b2a1a;${FONT}font-size:15px;line-height:1.6">
+  <div style="background:#e8692c;color:#fff;padding:12px 14px;font-weight:bold">クックノート</div>
+  <div style="height:420px;background:linear-gradient(160deg,#f6d27a,#d98b2b)"></div>
+  <h1 style="font-size:22px;margin:14px">ふわとろ親子丼</h1>
+  <h2 style="font-size:18px;margin:18px 14px 6px">材料（2人分）</h2>
+  <div style="margin:0 14px">${rows5.map(([n, q]) => `<div style="display:flex;justify-content:space-between;border-bottom:1px dotted #c9b8a6;padding:6px 2px"><span>${n}</span><span>${q}</span></div>`).join('')}</div>
+  <h2 style="font-size:18px;margin:18px 14px 6px">作り方</h2>
+  <div style="margin:0 14px">${steps5.map((t, i) => `<p style="margin:10px 0">${i + 1}. ${t}</p>`).join('')}</div>
+  <div style="height:1500px;background:linear-gradient(#fffaf3,#f3e6d6)"></div>
+  </body>`;
+const ocrMaker = await browser.newPage();
+await ocrMaker.setViewport({ width: 412, height: 915, deviceScaleFactor: 2.625, isMobile: true });
+const ocrInsta = join(outDir, 'test-ocr-insta.png');
+await ocrMaker.setContent('<meta name="viewport" content="width=device-width,initial-scale=1">' + instaHtml, { waitUntil: 'load' });
+await ocrMaker.screenshot({ path: ocrInsta });
+const ocrLong = join(outDir, 'test-ocr-long.png');
+await ocrMaker.setContent('<meta name="viewport" content="width=device-width,initial-scale=1">' + longHtml, { waitUntil: 'load' });
+await ocrMaker.screenshot({ path: ocrLong, fullPage: true });
+await ocrMaker.close();
+
+// アプリが どこに 取りに行ったかを 調べる(よそのサイトに 行っていないか)
+const requested = new Set();
+const watchReq = (r) => requested.add(new URL(r.url()).origin);
+page.on('request', watchReq);
+const ocrCacheKeys = () =>
+  page.evaluate(async () => {
+    const name = (await caches.keys()).find((k) => k.startsWith('recipe-cho-ocr-'));
+    if (!name) return [];
+    return (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname.split('/').slice(-2).join('/'));
+  });
+const waitRead = async (label) => {
+  const t = Date.now();
+  await page.waitForSelector('.ocr-text, .ocr-panel .field-error', { timeout: 180000 });
+  const err = await page.$('.ocr-panel .field-error');
+  if (err) throw new Error(`${label}: ${await err.evaluate((e) => e.textContent)}`);
+  console.log(`${label}: ${((Date.now() - t) / 1000).toFixed(1)}秒`);
+};
+
+// A. 記録の画像だけ入れて保存 → くわしい画面の「記録の画像から 文字を読む」→ 編集の画面で すぐ読む
+await page.goto(url + '#/new', { waitUntil: 'networkidle0' });
+console.log('sw.js が 動いている:', await page.evaluate(() => !!navigator.serviceWorker.controller));
+await page.type('.input-big', 'テスト 甘辛だれ');
+await (await page.$('input[type=file][multiple]')).uploadFile(ocrInsta);
+await page.waitForFunction(() => document.querySelectorAll('.record-item').length === 1, { timeout: 20000 });
+await page.evaluate(() => document.querySelector('.ocr-start').scrollIntoView({ block: 'center' }));
+await shot('46-form-ocr-button');
+await clickText('.action-bar .btn', '保存する');
+await page.waitForSelector('.detail-name');
+await page.evaluate(() => [...document.querySelectorAll('.video-fill .btn')].at(-1)?.scrollIntoView({ block: 'center' }));
+await shot('47-detail-ocr-button');
+await clickText('.video-fill .btn', '記録の画像から 文字を読む');
+await page.waitForSelector('.ocr-panel');
+await shot('48-ocr-busy');
+await waitRead('文字を読んだ(はじめて。道具を受け取る)');
+await shot('49-ocr-result');
+console.log('読んだ文字:', JSON.stringify(await page.$eval('.ocr-text', (e) => e.value)));
+console.log('入れる場所:', (await page.$$eval('.ocr-places .chip', (els) => els.map((e) => e.textContent + (e.getAttribute('aria-pressed') === 'true' ? '(えらんだ)' : '')))).join(' '));
+await clickText('.ocr-buttons .btn', '入れる');
+await page.waitForSelector('.ocr-note');
+await shot('50-ocr-filled', true);
+const filled5 = await fieldValues();
+console.log('入った:', JSON.stringify({ 材料: filled5['材料（分量つき）'], 作り方: filled5['作り方'], お知らせ: await page.$eval('.ocr-note', (e) => e.textContent) }));
+await clickText('.action-bar .btn', '保存する');
+await page.waitForSelector('.detail-name');
+console.log('道具の保存場所:', (await ocrCacheKeys()).join(', '));
+
+// B. 2回目は 保存した道具で読む(電波なし)
+await page.setOfflineMode(true);
+await clickText('.action-bar .btn', '編集する');
+await page.waitForSelector('.ocr-start');
+await clickText('.ocr-start', '画像から文字を読む');
+await waitRead('文字を読んだ(2回目・電波なし)');
+await clickText('.ocr-buttons .btn', '入れない');
+await page.setOfflineMode(false);
+await clickText('.action-bar .btn', 'やめる');
+await page.waitForSelector('.detail-name');
+
+// C. 長いスクショを「共有」で受け取る → 新しく登録 → すぐ読む(切って読む)
+const shareForm = async (files) => {
+  await page.goto(url + '#/', { waitUntil: 'networkidle0' });
+  await page.evaluate(() => {
+    const f = document.createElement('form');
+    f.id = 'share-form';
+    f.method = 'POST';
+    f.action = './share-target';
+    f.enctype = 'multipart/form-data';
+    f.innerHTML = '<input name="title"><input name="text"><input name="url"><input type="file" name="images" multiple>';
+    document.body.append(f);
+  });
+  await (await page.$('#share-form input[type=file]')).uploadFile(...files);
+  await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.evaluate(() => document.getElementById('share-form').submit())]);
+  await page.waitForSelector('.share-images', { timeout: 15000 });
+};
+await shareForm([ocrLong]);
+await shot('51-share-image');
+console.log('共有のあとのアドレス:', page.url().replace(url, './'));
+await clickText('.share-actions .btn', '新しいレシピとして登録');
+await page.waitForSelector('.ocr-panel', { timeout: 30000 });
+await waitRead('長いスクショを読んだ');
+await shot('52-share-ocr-result');
+const longText = await page.$eval('.ocr-text', (e) => e.value);
+console.log('読んだ文字(長いスクショ):', JSON.stringify(longText));
+await clickText('.ocr-buttons .btn', '入れる');
+await page.type('.input-big', 'テスト 親子丼');
+await clickText('.action-bar .btn', '保存する');
+await page.waitForSelector('.detail-name');
+const oy5 = (await readRecipes()).find((r) => r.name === 'テスト 親子丼');
+console.log('保存した:', JSON.stringify({ 材料: oy5.ingredientsText, 作り方: oy5.steps, 記録の画像: oy5.records.map((x) => x.image) }));
+
+// D. 登録ずみのレシピに 画像を書き足す → 編集の画面で 足した画像だけ読む
+await shareForm([ocrInsta]);
+await clickText('.share-actions .btn', '登録ずみのレシピに書き足す');
+await page.waitForSelector('.share .search-box input');
+await page.type('.share .search-box input', 'テスト 親子丼');
+await clickText('.share .row-name', 'テスト 親子丼');
+await page.waitForSelector('.ocr-panel', { timeout: 30000 });
+await waitRead('書き足した画像を読んだ');
+console.log('書き足した画像の 読んだ文字(はじめ):', JSON.stringify((await page.$eval('.ocr-text', (e) => e.value)).slice(0, 40)));
+await clickText('.ocr-buttons .btn', '入れない');
+await clickText('.action-bar .btn', 'やめる');
+const oy6 = (await readRecipes()).find((r) => r.name === 'テスト 親子丼');
+console.log('書き足したあとの 記録の画像:', oy6.records.length, '枚');
+page.off('request', watchReq);
+console.log('取りに行った ところ:', [...requested].join(', '));
+
+if (tesseractNotes) console.log(`(文字を読む道具の お知らせ「Parameter not found」: ${tesseractNotes}件。こまらないもの)`);
 await browser.close();
 if (problems.length) {
   console.log('--- 見つかった問題 ---');
