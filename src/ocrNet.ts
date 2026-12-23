@@ -31,6 +31,8 @@ export interface DetBox {
   x1: number;
   y1: number;
   score: number;
+  /** 広げる前の 高さ(文字の大きさの めやす) */
+  th: number;
 }
 
 /**
@@ -71,7 +73,7 @@ export function dbBoxes(prob: ArrayLike<number>, w: number, h: number): DetBox[]
     if (score < 0.6) continue;
     const d = (bw * bh * 1.5) / (2 * (bw + bh));
     if (Math.min(bw, bh) + 2 * d < 5) continue;
-    out.push({ x0: Math.max(0, x0 - d), y0: Math.max(0, y0 - d), x1: Math.min(w, x1 + 1 + d), y1: Math.min(h, y1 + 1 + d), score });
+    out.push({ x0: Math.max(0, x0 - d), y0: Math.max(0, y0 - d), x1: Math.min(w, x1 + 1 + d), y1: Math.min(h, y1 + 1 + d), score, th: bh });
   }
   return out;
 }

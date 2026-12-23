@@ -3,7 +3,7 @@
 // そのあとは スマホに保存しておく(sw.js)。電波がなくても 読める。
 import type * as Ort from 'onnxruntime-web';
 import { ctcDecode, dbBoxes, detScale, recShape, REC_H, round32, toDetTensor, toRecTensor, type DetBox } from './ocrNet';
-import { boxesToLines, keepLine, linesToText, slicePlan, type OcrBox } from './ocrText';
+import { boxesToLines, guessTitle, keepLine, linesToText, slicePlan, type OcrBox } from './ocrText';
 
 /** 読むための道具の 置き場所(vite.config.ts で決める。版がかわると 場所もかわる) */
 export const OCR_DIR: string = __OCR_DIR__;
@@ -17,6 +17,12 @@ export const OCR_MB = Math.round(OCR_FILES.reduce((a, f) => a + f.size, 0) / 1e6
 export type OcrStatus =
   | { kind: 'prepare'; first: boolean; ratio: number }
   | { kind: 'read'; index: number; total: number; ratio: number };
+
+/** 読んだ結果。title は 料理名の候補(なければ 空) */
+export interface OcrResult {
+  text: string;
+  title: string;
+}
 
 export class OcrError extends Error {
   constructor(
@@ -119,7 +125,7 @@ export async function readTextFromImages(
   signal?: AbortSignal,
   /** 調べる用:見つけた 文字の四角を もらう(ためしの スクリプトで使う) */
   onBoxes?: (boxes: OcrBox[], width: number, height: number) => void,
-): Promise<string> {
+): Promise<OcrResult> {
   const first = !(await ocrReady());
   if (first && !navigator.onLine) throw new OcrError('offline');
   const stopIfAsked = () => {
@@ -140,6 +146,7 @@ export async function readTextFromImages(
 
   try {
     const texts: string[] = [];
+    let title = '';
     for (let i = 0; i < images.length; i++) {
       stopIfAsked();
       const report = (ratio: number) => onStatus({ kind: 'read', index: i, total: images.length, ratio });
@@ -165,7 +172,8 @@ export async function readTextFromImages(
           const out = await eng.det.run({ [eng.det.inputNames[0]]: input });
           const prob = out[eng.det.outputNames[0]].data as Float32Array;
           for (const b of dbBoxes(prob, dw, dh)) {
-            const box = { x0: (b.x0 * W) / dw, x1: (b.x1 * W) / dw, y0: (b.y0 * piece.height) / dh, y1: (b.y1 * piece.height) / dh, score: b.score };
+            const sy = piece.height / dh;
+            const box = { x0: (b.x0 * W) / dw, x1: (b.x1 * W) / dw, y0: b.y0 * sy, y1: b.y1 * sy, score: b.score, th: b.th * sy };
             if (keepLine(box, p, pieces.length, piece, overlap)) found.push({ ...box, y0: box.y0 + piece.top, y1: box.y1 + piece.top });
           }
           report((0.15 * (p + 1)) / pieces.length);
@@ -199,19 +207,21 @@ export async function readTextFromImages(
           const o = out[eng.rec.outputNames[0]];
           const [, T, C] = o.dims;
           const r = ctcDecode(o.data as Float32Array, T, C, eng.chars);
-          if (r.text.trim()) boxes.push({ text: r.text, conf: r.conf * 100, x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 });
+          if (r.text.trim()) boxes.push({ text: r.text, conf: r.conf * 100, x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, th: b.th });
           report(0.15 + (0.85 * (k + 1)) / found.length);
         }
 
         // 3. 行に ならべて 文にする
         onBoxes?.(boxes, W, H);
-        const text = linesToText(boxesToLines(boxes, W, H), W);
+        const lines = boxesToLines(boxes, W, H);
+        title ||= guessTitle(lines, W, H);
+        const text = linesToText(lines, W);
         if (text) texts.push(text);
       } finally {
         bmp.close();
       }
     }
-    return texts.join('\n\n');
+    return { text: texts.join('\n\n'), title };
   } catch (e) {
     if (e instanceof OcrError) throw e;
     const code: OcrError['code'] = signal?.aborted ? 'cancel' : 'other';

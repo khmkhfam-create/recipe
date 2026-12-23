@@ -112,8 +112,8 @@ const readInPage = (b64, type) =>
       const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
       const t0 = performance.now();
       let boxes = [];
-      const text = await m.readTextFromImages([new Blob([bytes], { type })], () => {}, undefined, (b) => (boxes = b));
-      return { text, boxes, sec: (performance.now() - t0) / 1000 };
+      const r = await m.readTextFromImages([new Blob([bytes], { type })], () => {}, undefined, (b) => (boxes = b));
+      return { text: r.text, title: r.title, boxes, sec: (performance.now() - t0) / 1000 };
     },
     b64,
     type,
@@ -155,7 +155,7 @@ const report = [];
 for (const c of cases) {
   const kinds = (process.env.KINDS ? process.env.KINDS.split(',') : ['raw']).filter((k) => c[k]);
   for (const kind of kinds) {
-    const { text, boxes, sec } = await readInPage(c[kind].toString('base64'), c.type[kind]);
+    const { text, title, boxes, sec } = await readInPage(c[kind].toString('base64'), c.type[kind]);
     writeFileSync(join(outDir, `${c.id}-${kind}.txt`), text);
     // 見つけた 文字の四角(どう行に ならべたかを 調べるとき用)
     writeFileSync(join(outDir, `${c.id}-${kind}-boxes.json`), JSON.stringify(boxes.map((b) => ({ ...b, conf: Math.round(b.conf), x0: Math.round(b.x0), y0: Math.round(b.y0), x1: Math.round(b.x1), y1: Math.round(b.y1) }))));
@@ -174,7 +174,7 @@ for (const c of cases) {
     }
     const acc = ((1 - wrong / total) * 100).toFixed(1);
     report.push({ id: c.id, name: c.name, kind, sec: sec.toFixed(1), acc, perfect: `${perfect}/${c.truth.length}`, bad });
-    console.log(`${c.id} ${c.name} ${({ raw: 'そのまま', jpeg: 'JPEG' })[kind]}: 正しい文字 ${acc}% / 全部合った行 ${perfect}/${c.truth.length} / ${sec.toFixed(1)}秒`);
+    console.log(`${c.id} ${c.name} ${({ raw: 'そのまま', jpeg: 'JPEG' })[kind]}: 正しい文字 ${acc}% / 全部合った行 ${perfect}/${c.truth.length} / ${sec.toFixed(1)}秒 / 料理名の候補「${title}」`);
   }
 }
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2));

@@ -490,7 +490,12 @@ function RecipeForm({ original }: { original?: Recipe }) {
             <OcrPanel
               images={ocrImages}
               getTexts={() => latestText.current}
-              onApply={(patch, note) => {
+              getName={() => latestName.current}
+              onApply={(patch, note, newName) => {
+                if (newName && !latestName.current.trim()) {
+                  setName(newName);
+                  setNameError(false);
+                }
                 if (patch.ingredientsText !== undefined) setIngredientsText(patch.ingredientsText);
                 if (patch.steps !== undefined) setSteps(patch.steps);
                 if (patch.memo !== undefined) setMemo(patch.memo);

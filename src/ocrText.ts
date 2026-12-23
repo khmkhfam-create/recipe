@@ -17,6 +17,8 @@ export interface OcrLine {
   right?: number;
   /** 左と右に 大きく はなれた 表の行(つぎの行と つながない) */
   sparse?: boolean;
+  /** 1文字の 横はば(料理名を えらぶときに使う。英数字は 半分くらいで 数える) */
+  pitch?: number;
 }
 
 /** 自信が これより低い行は、絵やアイコンを 文字とまちがえたものとして すてる */
@@ -166,6 +168,8 @@ export interface OcrBox {
   y0: number;
   x1: number;
   y1: number;
+  /** 文字の高さの めやす(四角は 少し広げてあるので、広げる前の 高さ) */
+  th?: number;
 }
 
 /** 自信が これより低い四角は、絵やアイコンを 文字とまちがえたもの */
@@ -173,7 +177,39 @@ export const BOX_MIN_CONF = 50;
 
 /** SNS の画面の ボタンなど(レシピではない 文字) */
 const UI_WORD =
-  /^(フォロー(する|中)?|フォローバック|メッセージ(を送信)?|コメントする[.…]*|コメントを追加[.…]*|コメント[0-9,]+件(をすべて見る|を見る)?|いいね[！!]?[0-9,.]+万?件|[0-9,.]+万?件のいいね|返信する|翻訳を見る|もっと見る|[.…]*続きを読む|上にスワイプしてさらに表示|オリジナル音源)$/;
+  /^(フォロ[ーｰ\-−一~〜]?(する|中)?|フォローバック|.{0,10}さらに表示|メッセージ(を送信)?|コメントする[.…]*|コメントを追加[.…]*|コメント[0-9,]+件(をすべて見る|を見る)?|いいね[！!]?[0-9,.]+万?件|[0-9,.]+万?件のいいね|返信する|翻訳を見る|もっと見る|[.…]*続きを読む|上にスワイプしてさらに表示|オリジナル音源)$/;
+/** 文字の 数(英数字や 記号は 半分くらいの はばなので 0.55 で 数える) */
+const charUnits = (t: string) => [...t].reduce((a, c) => a + (/[\x00-\x7f]/.test(c) ? 0.55 : 1), 0);
+
+/** 行の 1文字の 横はば。四角は 上下左右に 同じだけ 広げてあるので、その分を 引く */
+function pitchOf(boxes: OcrBox[]): { pitch?: number } {
+  let w = 0;
+  let n = 0;
+  for (const b of boxes) {
+    const pad = b.th === undefined ? 0 : b.y1 - b.y0 - b.th;
+    w += Math.max(0, b.x1 - b.x0 - pad);
+    n += charUnits(b.text);
+  }
+  return n >= 2 ? { pitch: w / n } : {};
+}
+
+/** 日本語の文字(かな・カタカナ・漢字) */
+const JP = /[\u3040-\u30ff\u3400-\u9fff]/;
+
+/**
+ * SNS の画面の 文字で、レシピではない行か。
+ * ・アカウントの名前(英数字と _ . だけ)
+ * ・音楽の名前(「·」で つないだ 英数字)
+ * ・数や しるし だけの 短い行(「8」「-60」など。絵文字や アイコンの 読みまちがい)
+ */
+function junkLine(text: string): boolean {
+  const t = text.replace(/\u2002/g, ' ').trim();
+  if (JP.test(t)) return false;
+  if (/^@?[A-Za-z0-9_.]{3,30}$/.test(t) && /[_.]/.test(t)) return true;
+  if (/[A-Za-z0-9]\s?·\s?[A-Za-z]/.test(t)) return true;
+  return !/[A-Za-z]/.test(t) && t.replace(/\s/g, '').length <= 4;
+}
+
 /** 行の頭の しるしだけ(つぎの文字と 空白を入れずに つなぐ) */
 const BULLET = /^[★☆●○◎◆◇■□▲△▼▽・※♪]$/;
 /** 手順の番号だけの四角(丸の中の「3」など) */
@@ -377,6 +413,7 @@ export function boxesToLines(boxes: OcrBox[], width: number, height: number): Oc
         text += (text && !near ? JOIN : '') + t;
       });
       const sparse = s.boxes.some((b, i) => i > 0 && b.x0 - s.boxes[i - 1].x1 > h * 1.5);
+      if (!s.badge && junkLine(text)) continue;
       out.push({
         text: (s.badge ? s.badge + JOIN : '') + text,
         conf: mean(s.boxes.map((b) => b.conf)),
@@ -386,10 +423,45 @@ export function boxesToLines(boxes: OcrBox[], width: number, height: number): Oc
         y1: segY1(s),
         ...(s.left !== undefined ? { left: s.left, right: s.right } : {}),
         ...(sparse ? { sparse } : {}),
+        ...pitchOf(s.boxes),
       });
     }
   }
   return out;
+}
+
+/**
+ * 料理名らしい文字を えらぶ(見つからなければ 空)。
+ * 1. まわりより 1文字の はばが ずっと広い(大きい文字の)行。スマホの画面の いちばん上の 見出しは のぞく
+ * 2. なければ、【】の中(「材料」「2人分」などは のぞく)
+ */
+export function guessTitle(lines: OcrLine[], width: number, height: number): string {
+  const clean = (t: string) => t.replace(/\u2002+/g, ' ').trim();
+  const ok = (t: string) =>
+    [...t].filter((c) => JP.test(c)).length >= 3 &&
+    [...t].length <= 30 &&
+    !HEADING.test(t) &&
+    !NEW_LINE_START.test(t) &&
+    !QTY_END.test(t) &&
+    !/[@_#＃。]|人分|人前/.test(t);
+  const phone = height / width >= 1.7;
+  const sized = lines.filter((l) => l.pitch !== undefined);
+  const size = (l: OcrLine) => l.pitch ?? 0;
+  const med = median(sized.map(size));
+  let best: OcrLine | null = null;
+  for (const l of sized) {
+    if (l.sparse || !ok(clean(l.text))) continue;
+    if (phone && (l.y0 + l.y1) / 2 < height * 0.1) continue;
+    // まわりより 3割 大きく、画面の はばの 4.4% 以上(SNS の ふつうの文字は 4% くらい)
+    if (size(l) < Math.max(med * 1.3, width * 0.044)) continue;
+    if (!best || size(l) > size(best)) best = l;
+  }
+  if (best) return clean(best.text).replace(/^[【「『[]+|[】」』\]]+$/g, '');
+  for (const l of lines) {
+    const m = /【([^】]{2,30})】/.exec(l.text);
+    if (m && JP.test(m[1]) && !HEADING.test(m[1]) && !/人分|人前|材料|作り方/.test(m[1])) return m[1].trim();
+  }
+  return '';
 }
 
 // ---------- 読んだ文を、どの欄に入れるか ----------

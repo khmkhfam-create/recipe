@@ -28,6 +28,7 @@ describe('場所さがし', () => {
     // はば6・高さ3 → 6×3×1.5 ÷ (2×9) = 1.5 だけ 外へ広げる
     expect([b.x0, b.y0, b.x1, b.y1]).toEqual([0.5, 1.5, 9.5, 7.5]);
     expect(b.score).toBeCloseTo(0.9);
+    expect(b.th).toBe(3);
   });
 });
 

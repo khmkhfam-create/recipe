@@ -1575,6 +1575,15 @@ textarea:focus-visible {
   font-size: 15px;
 }
 
+.ocr-name {
+  display: block;
+  margin: 8px 0 4px;
+}
+
+.ocr-name .input {
+  margin-top: 4px;
+}
+
 .ocr-places {
   margin-bottom: 4px;
 }

@@ -25,19 +25,25 @@ function progress(s: OcrStatus | null): number {
 export function OcrPanel({
   images,
   getTexts,
+  getName,
   onApply,
   onClose,
 }: {
   images: Blob[];
   /** いま 欄に入っている文 */
   getTexts: () => Texts;
-  onApply: (patch: Partial<Texts>, note: string) => void;
+  /** いまの 料理名 */
+  getName: () => string;
+  /** name は 料理名に入れる文字(料理名が 空のときだけ) */
+  onApply: (patch: Partial<Texts>, note: string, name?: string) => void;
   onClose: () => void;
 }) {
   const [status, setStatus] = useState<OcrStatus | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [place, setPlace] = useState<OcrPlace>('split');
+  /** 料理名の候補(料理名が 空で、候補が 見つかったときだけ 出す) */
+  const [title, setTitle] = useState<string | null>(null);
   const [run, setRun] = useState(0);
   const ctrl = useRef<AbortController | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -46,13 +52,15 @@ export function OcrPanel({
     const c = new AbortController();
     ctrl.current = c;
     setText(null);
+    setTitle(null);
     setError(null);
     setStatus(null);
     readTextFromImages(images, (s) => !c.signal.aborted && setStatus(s), c.signal)
-      .then((t) => {
+      .then((r) => {
         if (c.signal.aborted) return;
-        setText(t);
-        setPlace(defaultPlace(t));
+        setText(r.text);
+        setPlace(defaultPlace(r.text));
+        setTitle(r.title && !getName().trim() ? r.title : null);
       })
       .catch((e) => {
         if (!c.signal.aborted) setError(ocrErrorMessage(e));
@@ -138,13 +146,21 @@ export function OcrPanel({
 
   const apply = () => {
     const r = ocrPatch(text, now, getTexts());
-    if (r.where.length === 0) return onClose();
-    onApply(r.patch, `読んだ文字を ${r.where.join('と')}に入れました。まちがいがあれば 直してください。`);
+    const name = title?.trim() && !getName().trim() ? title.trim() : undefined;
+    const where = [...(name ? ['料理名'] : []), ...r.where];
+    if (where.length === 0) return onClose();
+    onApply(r.patch, `読んだ文字を ${where.join('と')}に入れました。まちがいがあれば 直してください。`, name);
   };
 
   return (
     <div className="ocr-panel" ref={panelRef}>
       <h3 className="ocr-title">読んだ文字</h3>
+      {title !== null && (
+        <label className="ocr-name">
+          <span className="field-hint">料理名（いちばん大きい文字から えらびました。ちがえば 直してください）</span>
+          <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="料理名の候補" />
+        </label>
+      )}
       <p className="field-hint">まちがいを直してから、入れる場所を えらんでください。いらない行は 消してください。</p>
       <textarea className="input textarea textarea-grow ocr-text" value={text} rows={8} onChange={(e) => setText(e.target.value)} aria-label="読んだ文字" />
       <div className="chips ocr-places">
