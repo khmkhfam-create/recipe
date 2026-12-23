@@ -527,6 +527,129 @@ await page.setRequestInterception(false);
 await page.goto(url + '#/', { waitUntil: 'networkidle0' });
 await page.waitForSelector('.grid');
 
+// ---------- 3e. レシピサイトから取りこむ(段階4の のこり。取りこみ係は にせもので 答える) ----------
+const FETCHER = 'https://script.google.com/macros/s/AKfycb_TEST_ONLY_fake_fetcher_0123456789/exec';
+const KURASHIRU = 'https://www.kurashiru.com/recipes/104a2275-01f1-49ab-a775-0d911b850ac5';
+const sitePhoto = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: 0, width: 240, height: 180 } });
+const fetcherCalls = [];
+const fakeFetcher = (req) => {
+  if (!req.url().startsWith(FETCHER)) return req.continue();
+  const body = JSON.parse(req.postData() || '{}');
+  fetcherCalls.push({ method: req.method(), type: req.headers()['content-type'], keyLength: (body.key || '').length, key: body.key, url: body.url ?? '(ためす)' });
+  const headers = { 'access-control-allow-origin': '*' };
+  const json = (o) => req.respond({ status: 200, contentType: 'application/json', headers, body: JSON.stringify(o) });
+  if (body.ping) return json({ ok: true, version: 1, sites: [] });
+  if (body.url === KURASHIRU)
+    return json({
+      ok: true,
+      version: 1,
+      site: 'クラシル',
+      recipe: {
+        name: 'レンジで手軽に親子丼',
+        yield: '1人前',
+        ingredients: ['ごはん 150g', '鶏むね肉 150g', '玉ねぎ 1/4個', '溶き卵 1個分', 'めんつゆ 大さじ2'],
+        steps: ['玉ねぎは薄切りにします。', '鶏むね肉は一口大に切ります。', 'レンジで加熱し、溶き卵を回し入れます。'],
+        image: { type: 'image/png', data: sitePhoto },
+      },
+    });
+  if (body.url === 'https://www.lettuceclub.net/recipe/dish/37453/')
+    return json({ ok: true, version: 1, site: 'レタスクラブ', recipe: { name: '豚肉のフライパン蒸し', yield: '２人分', ingredients: ['豚こま切れ肉 150g', 'ブロッコリー 1/2個'], steps: ['ブロッコリーは小房に分ける。', '蒸し焼きにする。'] } });
+  return json({ ok: false, error: 'fetch', status: 403 });
+};
+await page.setRequestInterception(true);
+page.on('request', fakeFetcher);
+
+// A. 設定で 取りこみ係を つなぐ(形のちがう アドレス → 注意 / 正しい アドレス → つながりました)
+await page.goto(url + '#/settings', { waitUntil: 'networkidle0' });
+await page.type('.site-fetcher .key-box input', 'https://example.com/exec');
+await clickText('.site-fetcher .key-box .btn', 'つなぐ');
+console.log('形のちがう アドレス:', await page.$eval('.site-fetcher .field-error', (e) => e.textContent));
+await page.$eval('.site-fetcher .key-box input', (el) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
+await page.type('.site-fetcher .key-box input', FETCHER);
+await clickText('.site-fetcher .key-box .btn', 'つなぐ');
+await page.waitForSelector('.site-fetcher .video-note');
+await page.evaluate(() => document.querySelector('.site-fetcher').scrollIntoView({ block: 'start' }));
+await shot('45a-fetcher-ok');
+console.log('取りこみ係:', await page.$eval('.site-fetcher .video-note', (e) => e.textContent), '/', await page.$eval('.site-fetcher .key-now', (e) => e.textContent));
+
+// B. まだ登録していない クラシルの リンクを 共有 → 料理名・材料・作り方・写真・主な材料が 自動で入る
+await page.goto(shareUrl('', KURASHIRU + '?utm_source=share'), { waitUntil: 'networkidle0' });
+await page.waitForSelector('.form');
+await page.waitForSelector('.site-note', { timeout: 15000 });
+await shot('45b-share-site-filled', true);
+const sf = await fieldValues();
+console.log('サイトから入った(登録の画面):', JSON.stringify({ name: sf['料理名必須'], url: sf['URL'], 材料: sf['材料（分量つき）'], 作り方: sf['作り方'], 写真: await page.$eval('.photo-from', (e) => e.textContent).catch(() => 'なし'), お知らせ: await page.$eval('.site-note', (e) => e.textContent) }));
+await clickText('.action-bar .btn', '保存する');
+await page.waitForSelector('.detail-name');
+const k5 = (await readRecipes()).find((r) => r.url === KURASHIRU);
+console.log('保存した(サイト):', JSON.stringify({ name: k5?.name, 主な材料: k5?.ingredients, 写真: k5?.from, 写真の大きさ: k5?.photo }));
+
+// C. 登録ずみの レタスクラブの レシピ(材料も作り方も ない) → くわしい画面の ボタンで 入れる
+await page.evaluate(async () => {
+  const db = await new Promise((res, rej) => {
+    const r = indexedDB.open('ouchi-recipe-cho', 1);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const tx = db.transaction('recipes', 'readwrite');
+  tx.objectStore('recipes').put({ id: 'site1', name: 'フライパン蒸し', url: 'https://www.lettuceclub.net/recipe/dish/37453/', ingredients: [], tags: [], memo: '', createdAt: 1, updatedAt: 1 });
+  await new Promise((r) => (tx.oncomplete = r));
+  db.close();
+});
+await page.goto(url + '#/r/site1', { waitUntil: 'networkidle0' });
+await page.reload({ waitUntil: 'networkidle0' });
+await page.waitForSelector('.site-fill');
+await page.evaluate(() => document.querySelector('.site-fill').scrollIntoView({ block: 'center' }));
+await shot('45c-detail-site-button');
+await clickText('.site-fill', 'レタスクラブから');
+await page.waitForFunction(() => !document.querySelector('.site-fill'), { timeout: 10000 });
+const s1 = (await readRecipes()).find((r) => r.url === 'https://www.lettuceclub.net/recipe/dish/37453/');
+console.log('サイトから入れた(くわしい画面):', JSON.stringify({ 材料: s1.ingredientsText, 作り方: s1.steps, 主な材料: s1.ingredients, 名前: s1.name }));
+await page.evaluate(async () => {
+  const db = await new Promise((res) => {
+    const r = indexedDB.open('ouchi-recipe-cho', 1);
+    r.onsuccess = () => res(r.result);
+  });
+  const tx = db.transaction('recipes', 'readwrite');
+  tx.objectStore('recipes').delete('site1');
+  await new Promise((r) => (tx.oncomplete = r));
+  db.close();
+});
+
+// D. 取りこまない サイトの リンク → わけが 出る / サイトが ことわった → 注意が出る
+await page.goto(url + '#/new', { waitUntil: 'networkidle0' });
+await page.type('input[type=url]', 'https://recipe.rakuten.co.jp/recipe/1234567890/');
+await page.waitForFunction(() => [...document.querySelectorAll('.field-hint')].some((e) => e.textContent.includes('楽天レシピ')));
+console.log('取りこまない サイト:', await page.$$eval('.field-hint', (els) => els.map((e) => e.textContent).find((t) => t.includes('楽天'))));
+await page.$eval('input[type=url]', (el) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
+await page.type('input[type=url]', 'https://park.ajinomoto.co.jp/recipe/card/705648/');
+await page.waitForSelector('.form .field-error', { timeout: 15000 });
+await shot('45d-site-refused');
+console.log('サイトが ことわった:', await page.$eval('.form .field-error', (e) => e.textContent), '/ ボタン:', await page.$eval('.site-fetch', (e) => e.textContent));
+await clickText('.action-bar .btn', 'やめる');
+await page.waitForSelector('.dialog');
+await clickText('.dialog .btn', 'やめる');
+await page.waitForSelector('.grid');
+const keys = [...new Set(fetcherCalls.map((c) => c.key))];
+console.log('取りこみ係に 送ったもの:', JSON.stringify(fetcherCalls.map(({ key, ...c }) => c)), '/ 合言葉の数:', keys.length);
+
+// E. 取りこみ係を はずす
+await page.goto(url + '#/settings', { waitUntil: 'networkidle0' });
+await clickText('.site-fetcher .btn', 'はずす');
+await page.waitForSelector('.dialog');
+await clickText('.dialog .btn', 'はずす');
+await page.waitForSelector('.site-fetcher .key-box input');
+page.off('request', fakeFetcher);
+await page.setRequestInterception(false);
+await page.goto(url + '#/', { waitUntil: 'networkidle0' });
+await page.waitForSelector('.grid');
+
 // ---------- 4. 登録の画面で YouTube の URL を入れる ----------
 await page.click('.nav-add');
 await page.waitForSelector('.form');

@@ -6,6 +6,7 @@ import * as db from '../db';
 import { IconBack, IconClose } from '../icons';
 import { DEFAULT_INGREDIENTS } from '../ingredients';
 import { back } from '../router';
+import { isFetcherUrl, pingFetcher, SITES, siteErrorMessage, type Fetcher } from '../siteRecipe';
 import { useStore } from '../store';
 import { formatDate, normalize } from '../text';
 import { errorMessage, fetchVideoInfo, isLikelyApiKey, maskKey, TEST_VIDEO_ID } from '../youtubeApi';
@@ -16,7 +17,7 @@ function formatBytes(n: number): string {
 }
 
 export function SettingsPage() {
-  const { recipes, saveRecipes, customIngredients, hiddenIngredients, setCustomIngredients, setHiddenIngredients, showToast, youtubeKey, setYoutubeKey } =
+  const { recipes, saveRecipes, customIngredients, hiddenIngredients, setCustomIngredients, setHiddenIngredients, showToast, youtubeKey, setYoutubeKey, siteFetcher, setSiteFetcherUrl } =
     useStore();
   const [removing, setRemoving] = useState<string | null>(null);
   const [usage, setUsage] = useState<number | null>(null);
@@ -48,6 +49,33 @@ export function SettingsPage() {
     await setYoutubeKey(key);
     setKeyInput('');
     await testKey(key);
+  };
+
+  // ---------- レシピサイトの 取りこみ係 ----------
+  const [fetcherInput, setFetcherInput] = useState('');
+  const [fetcherState, setFetcherState] = useState<{ busy?: boolean; ok?: boolean; text?: string }>({});
+  const [askFetcherRemove, setAskFetcherRemove] = useState(false);
+
+  /** 取りこみ係に つながるか ためす(はじめての ときは、係が この アプリの 合言葉を おぼえる) */
+  const testFetcher = async (f: Fetcher) => {
+    setFetcherState({ busy: true });
+    const res = await pingFetcher(f);
+    setFetcherState(
+      res.ok
+        ? { ok: true, text: 'つながりました。取りこめる サイトの リンクを 登録すると、材料と作り方が 自動で入ります。' }
+        : { ok: false, text: siteErrorMessage(res.error) },
+    );
+  };
+
+  const saveFetcher = async () => {
+    const u = fetcherInput.trim();
+    if (!isFetcherUrl(u)) {
+      setFetcherState({ ok: false, text: '「https://script.google.com/macros/s/」で始まって「/exec」で終わる アドレスを、そのまま 貼りつけてください。' });
+      return;
+    }
+    const f = await setSiteFetcherUrl(u);
+    setFetcherInput('');
+    if (f) await testFetcher(f);
   };
 
   // ---------- バックアップ ----------
@@ -183,6 +211,54 @@ export function SettingsPage() {
           )}
           {keyState.busy && !youtubeKey && <p className="section-note">ためし中…</p>}
           {keyState.text && <p className={keyState.ok ? 'video-note' : 'field-error'}>{keyState.text}</p>}
+        </section>
+
+        <section className="card-section yt-key site-fetcher">
+          <h2>レシピサイトから取りこむ</h2>
+          <p className="section-note">
+            あなたの Google の中に「取りこみ係」（Apps Script）を つくって つなぐと、レシピサイトの リンクを 登録したときに、料理名・材料・作り方・写真が 自動で入ります。
+          </p>
+          <p className="section-note">取りこめる サイト：{SITES.map((s) => s.name).join('、')}</p>
+          <p className="section-note">
+            楽天レシピ・Nadia・白ごはん.com・デリッシュキッチン・クックパッド・E・レシピは、サイトの きまり などの ため 取りこみません。
+          </p>
+          <p className="section-note">
+            取りこみ係に 送るのは、レシピの ページの リンクと 合言葉だけです。係の アドレスと 合言葉は このスマホの中だけに保存し、バックアップにも 入れません。
+          </p>
+          {siteFetcher ? (
+            <>
+              <p className="key-now">
+                取りこみ係：<strong>つないであります</strong>（…{siteFetcher.url.slice(-12, -5)}）
+              </p>
+              <div className="key-buttons">
+                <button type="button" className="btn btn-sub" onClick={() => void testFetcher(siteFetcher)} disabled={fetcherState.busy}>
+                  {fetcherState.busy ? 'ためし中…' : 'ためす'}
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={() => setAskFetcherRemove(true)}>
+                  はずす
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="add-box key-box">
+              <input
+                type="url"
+                value={fetcherInput}
+                placeholder="https://script.google.com/macros/s/…/exec"
+                onChange={(e) => setFetcherInput(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label="取りこみ係の アドレス"
+              />
+              <button type="button" className="btn btn-main" onClick={() => void saveFetcher()} disabled={!fetcherInput.trim() || fetcherState.busy}>
+                つなぐ
+              </button>
+            </div>
+          )}
+          {fetcherState.busy && !siteFetcher && <p className="section-note">ためし中…</p>}
+          {fetcherState.text && <p className={fetcherState.ok ? 'video-note' : 'field-error'}>{fetcherState.text}</p>}
         </section>
 
         <section className="card-section">
@@ -322,6 +398,28 @@ export function SettingsPage() {
             showToast('鍵を消しました');
           }}
           onCancel={() => setAskKeyRemove(false)}
+        />
+      )}
+
+      {askFetcherRemove && (
+        <ConfirmDialog
+          title="取りこみ係を はずしますか？"
+          message={
+            <>
+              はずすと、レシピサイトから 取りこまれなくなります。
+              <br />
+              取りこみ係は Google に のこっているので、同じ アドレスで また つなげます。
+            </>
+          }
+          okLabel="はずす"
+          danger
+          onOk={() => {
+            setAskFetcherRemove(false);
+            setFetcherState({});
+            void setSiteFetcherUrl('');
+            showToast('取りこみ係を はずしました');
+          }}
+          onCancel={() => setAskFetcherRemove(false)}
         />
       )}
 

@@ -9,8 +9,8 @@ export interface Recipe {
   photo?: Blob;
   /** 小さい写真(一覧で使う) */
   thumb?: Blob;
-  /** 写真がどこから来たか。user = 自分で選んだ / youtube = 動画のサムネイル */
-  photoFrom?: 'user' | 'youtube';
+  /** 写真がどこから来たか。user = 自分で選んだ / youtube = 動画のサムネイル / site = レシピサイトの写真 */
+  photoFrom?: 'user' | 'youtube' | 'site';
   /** YouTube のサムネイルのときの 動画の番号 */
   photoVideoId?: string;
   /** 主な材料(さがすときに使う) */
@@ -31,7 +31,7 @@ export interface Recipe {
 export interface PhotoSet {
   photo: Blob;
   thumb: Blob;
-  from: 'user' | 'youtube';
+  from: 'user' | 'youtube' | 'site';
   videoId?: string;
 }
 

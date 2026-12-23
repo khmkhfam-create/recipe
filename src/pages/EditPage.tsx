@@ -9,6 +9,8 @@ import { back, go } from '../router';
 import { findIngredients, ingredientKey } from '../search';
 import { OcrPanel } from '../OcrPanel';
 import { cleanUrl, cleanVideoTitle, fillFromDescription, peekNewDraft, peekOcrRequest, setNewDraft, setOcrRequest } from '../share';
+import { loadSiteFill, pickMainIngredients, siteFillNote } from '../siteFill';
+import { notSiteReason, siteRecipeUrl } from '../siteRecipe';
 import { useStore } from '../store';
 import { addUnique, extractUrl, isWebUrl, newId, normalize } from '../text';
 import type { PhotoSet, Recipe, RecordImage } from '../types';
@@ -53,7 +55,7 @@ function firstPhoto(r?: Recipe): PhotoSet | null {
 }
 
 function RecipeForm({ original }: { original?: Recipe }) {
-  const { recipes, saveRecipe, showToast, customIngredients, hiddenIngredients, youtubeKey } = useStore();
+  const { recipes, saveRecipe, showToast, customIngredients, hiddenIngredients, youtubeKey, siteFetcher } = useStore();
   // 共有から来たときに 入れておくもの(新しく登録するときだけ)
   const [draft] = useState(() => (original ? null : peekNewDraft()));
   useEffect(() => setNewDraft(null), []);
@@ -89,15 +91,23 @@ function RecipeForm({ original }: { original?: Recipe }) {
   const [ocrNote, setOcrNote] = useState<string | null>(null);
   /** 自動で入れた料理名(YouTube の題名 など)。この名前のままなら、また自動で入れかえてよい */
   const autoName = useRef<string | null>(draft?.autoName && draft.name ? draft.name : null);
-  const [titleFromVideo, setTitleFromVideo] = useState(false);
+  /** 料理名を 自動で入れたところ(YouTube の題名 / レシピサイト) */
+  const [titleFrom, setTitleFrom] = useState<'youtube' | 'site' | null>(null);
   const latestName = useRef(name);
   latestName.current = name;
+  const latestPhoto = useRef(photo);
+  latestPhoto.current = photo;
+  const latestIngredients = useRef(ingredients);
+  latestIngredients.current = ingredients;
   const latestText = useRef({ ingredientsText, steps, memo });
   latestText.current = { ingredientsText, steps, memo };
   /** 動画の説明を 読みこんでいるところ */
   const [videoBusy, setVideoBusy] = useState(false);
   /** 動画の説明を読んだ 結果のお知らせ */
   const [videoNote, setVideoNote] = useState<{ kind: 'filled' | 'memo' | 'none' | 'error'; text: string } | null>(null);
+  /** レシピサイトから 読みこんでいるところ / 読んだ結果のお知らせ */
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteNote, setSiteNote] = useState<{ kind: 'filled' | 'none' | 'error'; text: string } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [videoState, setVideoState] = useState<'loading' | 'failed' | null>(null);
@@ -110,6 +120,11 @@ function RecipeForm({ original }: { original?: Recipe }) {
   // 文の中に URL がまざっていても、URL だけを使う(追跡用の しるし も とる)
   const urlValue = cleanUrl(extractUrl(url) ?? url.trim());
   const videoId = youTubeId(urlValue);
+  // 取りこめる レシピサイトの ページか / 取りこまない サイトなら その わけ
+  const site = videoId ? null : siteRecipeUrl(urlValue);
+  const siteUrl = site?.url;
+  const siteName = site?.site ?? '';
+  const notSite = videoId || site ? null : notSiteReason(urlValue);
   const choices = useMemo(() => {
     let list = tagChoices(recipes ?? []);
     for (const t of tags) if (!list.includes(t)) list = [...list, t];
@@ -120,7 +135,7 @@ function RecipeForm({ original }: { original?: Recipe }) {
   const photoFrom = photo?.from;
   const photoVideo = photo?.videoId;
   useEffect(() => {
-    if (photoFrom === 'user') {
+    if (photoFrom === 'user' || photoFrom === 'site') {
       setVideoState(null);
       return;
     }
@@ -150,9 +165,16 @@ function RecipeForm({ original }: { original?: Recipe }) {
     };
   }, [videoId, photoFrom, photoVideo]);
 
+  /** 自動で 材料の文を 入れたとき、主な材料が まだ なければ、見つけたものを えらぶ */
+  const autoPick = (text: string | undefined) => {
+    const picked = pickMainIngredients(latestIngredients.current, text, buttons);
+    if (picked) setIngredients(picked);
+  };
+
   /** 動画の説明を、空の欄に入れる */
   const applyVideoText = (description: string) => {
     const r = fillFromDescription(description, latestText.current);
+    autoPick(r.patch.ingredientsText);
     if (r.patch.ingredientsText !== undefined) setIngredientsText(r.patch.ingredientsText);
     if (r.patch.steps !== undefined) setSteps(r.patch.steps);
     if (r.patch.memo !== undefined) setMemo(r.patch.memo);
@@ -200,7 +222,7 @@ function RecipeForm({ original }: { original?: Recipe }) {
       autoName.current = title;
       setName(title);
       setNameError(false);
-      setTitleFromVideo(true);
+      setTitleFrom('youtube');
     }, 400);
     return () => {
       alive = false;
@@ -210,6 +232,62 @@ function RecipeForm({ original }: { original?: Recipe }) {
     // applyVideoText は 毎回新しく作られるが、中で使うものは latestText なので 入れなくてよい
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId, original, youtubeKey]);
+
+  /**
+   * レシピサイトの ページを 取りこみ係に 読んでもらい、空の欄にだけ 入れる。
+   * wantName = 料理名も 入れてよいか(自分で入れた名前は かえない)
+   */
+  const fillFromSitePage = async (wantName: boolean, isAlive: () => boolean = () => true) => {
+    if (!siteUrl || !siteFetcher) return;
+    setSiteBusy(true);
+    setSiteNote(null);
+    const res = await loadSiteFill(siteFetcher, siteUrl, siteName, latestText.current, !latestPhoto.current);
+    if (!isAlive()) return;
+    setSiteBusy(false);
+    if (!res.ok) {
+      setSiteNote({ kind: 'error', text: res.message });
+      return;
+    }
+    const { fill } = res;
+    const parts: string[] = [];
+    const canReplace = (n: string) => !n.trim() || n === autoName.current;
+    if (wantName && fill.name && canReplace(latestName.current)) {
+      autoName.current = fill.name;
+      setName(fill.name);
+      setNameError(false);
+      setTitleFrom('site');
+      parts.push('料理名');
+    }
+    const p = fill.patch;
+    autoPick(p.ingredientsText);
+    if (p.ingredientsText !== undefined) setIngredientsText(p.ingredientsText);
+    if (p.steps !== undefined) setSteps(p.steps);
+    const what = [p.ingredientsText !== undefined && '材料', p.steps !== undefined && '作り方'].filter(Boolean).join('と');
+    if (what) parts.push(what);
+    if (fill.photo && !latestPhoto.current) {
+      setPhoto(fill.photo);
+      parts.push('写真');
+    }
+    setSiteNote(parts.length ? { kind: 'filled', text: siteFillNote(siteName, parts) } : { kind: 'none', text: fill.textNote });
+  };
+
+  // 新しく登録するとき、取りこめる レシピサイトの リンクなら、料理名・材料・作り方・写真を 自動で入れる(空の欄にだけ)
+  useEffect(() => {
+    setSiteNote(null);
+    if (original || !siteUrl || !siteFetcher) return;
+    const wantName = !latestName.current.trim() || latestName.current === autoName.current;
+    const wantText = !latestText.current.ingredientsText.trim() && !latestText.current.steps.trim();
+    if (!wantName && !wantText && latestPhoto.current) return;
+    let alive = true;
+    const timer = window.setTimeout(() => void fillFromSitePage(wantName, () => alive), 400);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      setSiteBusy(false);
+    };
+    // fillFromSitePage は 毎回新しく作られるが、中で使うものは latest… なので 入れなくてよい
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siteUrl, original, siteFetcher]);
 
   // 「材料」の欄から、材料ボタンにあるものを見つける(まだ選んでいないものだけ)
   const buttons = useMemo(() => buttonGroups(customIngredients, hiddenIngredients).flatMap((g) => g.items), [customIngredients, hiddenIngredients]);
@@ -358,7 +436,9 @@ function RecipeForm({ original }: { original?: Recipe }) {
             autoComplete="off"
           />
           {nameError && <p className="field-error">料理名を入れてください</p>}
-          {titleFromVideo && name === autoName.current && <p className="field-hint">YouTube の動画の題名を入れました。かえてもOKです。</p>}
+          {titleFrom && name === autoName.current && (
+            <p className="field-hint">{titleFrom === 'youtube' ? 'YouTube の動画の題名' : 'サイトの 料理名'}を入れました。かえてもOKです。</p>
+          )}
         </Field>
 
         <Field label="URL" hint="Webページ・SNS・動画の アドレス">
@@ -387,6 +467,21 @@ function RecipeForm({ original }: { original?: Recipe }) {
             ) : (
               <p className="field-hint">設定で YouTube の「鍵」を入れると、動画の説明から 材料と作り方も 自動で入ります。</p>
             ))}
+          {site &&
+            (siteFetcher ? (
+              <>
+                {siteBusy && <p className="field-hint">{siteName}の ページを 読みこみ中…</p>}
+                {siteNote && <p className={siteNote.kind === 'filled' ? 'video-note site-note' : siteNote.kind === 'error' ? 'field-error' : 'field-hint'}>{siteNote.text}</p>}
+                {!siteBusy && (!siteNote || siteNote.kind === 'error') && (!ingredientsText.trim() || !steps.trim()) && (
+                  <button type="button" className="btn btn-sub btn-full video-fetch site-fetch" onClick={() => void fillFromSitePage(!original)}>
+                    {siteName}から 材料と作り方を入れる
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="field-hint">設定で「取りこみ係」を つなぐと、{siteName}の 材料と作り方も 自動で入ります。</p>
+            ))}
+          {notSite && <p className="field-hint">{notSite}</p>}
         </Field>
 
         <Field label="写真">
@@ -496,6 +591,7 @@ function RecipeForm({ original }: { original?: Recipe }) {
                   setName(newName);
                   setNameError(false);
                 }
+                autoPick(patch.ingredientsText);
                 if (patch.ingredientsText !== undefined) setIngredientsText(patch.ingredientsText);
                 if (patch.steps !== undefined) setSteps(patch.steps);
                 if (patch.memo !== undefined) setMemo(patch.memo);
@@ -590,13 +686,14 @@ function PhotoBox({
             YouTube の画像
           </span>
         )}
+        {photo.from === 'site' && <span className="photo-from">サイトの画像</span>}
       </div>
       <div className="photo-actions">
         <button type="button" className="btn btn-sub" onClick={onPick}>
           <IconImage size={20} />
-          {photo.from === 'youtube' ? '自分の写真にかえる' : '写真をかえる'}
+          {photo.from === 'user' ? '写真をかえる' : '自分の写真にかえる'}
         </button>
-        {photo.from === 'user' && (
+        {photo.from !== 'youtube' && (
           <button type="button" className="btn btn-ghost" onClick={onRemove}>
             はずす
           </button>

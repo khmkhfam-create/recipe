@@ -233,7 +233,7 @@ export async function readBackup(file: Blob): Promise<Backup> {
         records.push({ id: str(x.id) || `${id}-${records.length + 1}`, image, thumb: img(x.thumb) ?? image, w: num(x.w, 0), h: num(x.h, 0) });
       }
     }
-    const from = raw.photoFrom === 'youtube' || raw.photoFrom === 'user' ? raw.photoFrom : undefined;
+    const from = raw.photoFrom === 'youtube' || raw.photoFrom === 'user' || raw.photoFrom === 'site' ? raw.photoFrom : undefined;
     const createdAt = num(raw.createdAt, now);
     recipes.push({
       id,

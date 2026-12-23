@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as db from './db';
 import { youTubePhotos } from './image';
+import { newFetcherKey, type Fetcher } from './siteRecipe';
 import type { Recipe } from './types';
 import { youTubeId } from './youtube';
 
@@ -14,6 +15,10 @@ interface Store {
   /** YouTube の公式の窓口の 鍵(API キー)。なければ空。このスマホの中だけに保存する */
   youtubeKey: string;
   setYoutubeKey(key: string): Promise<void>;
+  /** レシピサイトの「取りこみ係」(なければ null)。このスマホの中だけに保存する */
+  siteFetcher: Fetcher | null;
+  /** 取りこみ係の アドレスを 入れる(空なら はずす)。合言葉は はじめに 1回 作って、はずしても のこす */
+  setSiteFetcherUrl(url: string): Promise<Fetcher | null>;
   saveRecipe(r: Recipe): Promise<void>;
   /** いくつかのレシピを まとめて保存する(バックアップの読みこみ) */
   saveRecipes(list: Recipe[]): Promise<void>;
@@ -52,6 +57,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [customIngredients, setCustom] = useState<string[]>([]);
   const [hiddenIngredients, setHidden] = useState<string[]>([]);
   const [youtubeKey, setKey] = useState('');
+  const [fetcherUrl, setFetcherUrl] = useState('');
+  const fetcherKey = useRef('');
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -65,14 +72,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let alive = true;
     (async () => {
       try {
-        const [list, custom, hidden, key] = await Promise.all([
+        const [list, custom, hidden, key, fUrl, fKey] = await Promise.all([
           db.getAllRecipes(),
           db.getMeta<string[]>('customIngredients', []),
           db.getMeta<string[]>('hiddenIngredients', []),
           db.getMeta<string>('youtubeApiKey', ''),
+          db.getMeta<string>('siteFetcherUrl', ''),
+          db.getMeta<string>('siteFetcherKey', ''),
         ]);
         if (!alive) return;
         setKey(key);
+        fetcherKey.current = fKey;
+        setFetcherUrl(fKey ? fUrl : '');
         setRecipes(sortRecipes(list));
         setCustom(custom);
         setHidden(hidden);
@@ -120,6 +131,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await db.setMeta('youtubeApiKey', key);
   }, []);
 
+  const setSiteFetcherUrl = useCallback(async (url: string) => {
+    const u = url.trim();
+    if (u && !fetcherKey.current) {
+      fetcherKey.current = newFetcherKey();
+      await db.setMeta('siteFetcherKey', fetcherKey.current);
+    }
+    await db.setMeta('siteFetcherUrl', u);
+    setFetcherUrl(u);
+    return u ? { url: u, key: fetcherKey.current } : null;
+  }, []);
+
+  const siteFetcher = useMemo<Fetcher | null>(() => (fetcherUrl ? { url: fetcherUrl, key: fetcherKey.current } : null), [fetcherUrl]);
+
   const value = useMemo<Store>(
     () => ({
       recipes,
@@ -128,6 +152,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       hiddenIngredients,
       youtubeKey,
       setYoutubeKey,
+      siteFetcher,
+      setSiteFetcherUrl,
       saveRecipe,
       saveRecipes,
       removeRecipe,
@@ -136,7 +162,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast,
       showToast,
     }),
-    [recipes, loadError, customIngredients, hiddenIngredients, youtubeKey, setYoutubeKey, saveRecipe, saveRecipes, removeRecipe, setCustomIngredients, setHiddenIngredients, toast, showToast],
+    [recipes, loadError, customIngredients, hiddenIngredients, youtubeKey, setYoutubeKey, siteFetcher, setSiteFetcherUrl, saveRecipe, saveRecipes, removeRecipe, setCustomIngredients, setHiddenIngredients, toast, showToast],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

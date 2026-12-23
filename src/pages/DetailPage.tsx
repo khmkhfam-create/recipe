@@ -5,16 +5,21 @@ import { IconBack, IconClose, IconEdit, IconExternal, IconPlay, IconScanText, Ic
 import { back, go } from '../router';
 import { setSearchState } from '../searchState';
 import { useStore } from '../store';
+import { buttonGroups } from '../ingredients';
 import { fillFromDescription, setOcrRequest } from '../share';
+import { loadSiteFill, pickMainIngredients, siteFillNote } from '../siteFill';
+import { siteRecipeUrl } from '../siteRecipe';
 import { formatDate, isWebUrl, siteLabel } from '../text';
 import type { RecordImage } from '../types';
 import { youTubeId } from '../youtube';
 import { errorMessage, fetchVideoInfo } from '../youtubeApi';
 
 export function DetailPage({ id }: { id: string }) {
-  const { recipes, removeRecipe, saveRecipe, showToast, youtubeKey } = useStore();
+  const { recipes, removeRecipe, saveRecipe, showToast, youtubeKey, siteFetcher, customIngredients, hiddenIngredients } = useStore();
   /** 動画の説明を 読みこみ中か、読んだ結果のお知らせ */
   const [video, setVideo] = useState<{ busy: boolean; note: string | null; done?: boolean }>({ busy: false, note: null });
+  /** レシピサイトから 読みこみ中か、読んだ結果のお知らせ */
+  const [siteFill, setSiteFill] = useState<{ busy: boolean; note: string | null; done?: boolean }>({ busy: false, note: null });
   const [asking, setAsking] = useState(false);
   const [zoom, setZoom] = useState(false);
   /** 大きく見ている 記録の画像の番号(null = 見ていない) */
@@ -41,6 +46,8 @@ export function DetailPage({ id }: { id: string }) {
 
   const videoId = youTubeId(recipe.url);
   const canFillFromVideo = !!videoId && youtubeKey !== '' && !recipe.ingredientsText && !recipe.steps;
+  const siteLink = videoId ? null : siteRecipeUrl(recipe.url);
+  const canFillFromSite = !!siteLink && !!siteFetcher && !recipe.ingredientsText && !recipe.steps;
   // 記録の画像があって、材料も作り方も まだないときは、画像の文字を読めるようにする
   const records = recipe.records ?? [];
   const canReadRecords = records.length > 0 && !recipe.ingredientsText && !recipe.steps;
@@ -69,6 +76,39 @@ export function DetailPage({ id }: { id: string }) {
       if (r.kind === 'filled') showToast(r.note.replace(/。ちがうところは.*$/, ''));
     } catch {
       setVideo({ busy: false, note: '保存できませんでした。もう一度ためしてください。' });
+    }
+  };
+
+  /** レシピサイトから、材料と作り方(と、写真が なければ 写真)を入れて 保存する */
+  const fillFromSite = async () => {
+    if (!siteLink || !siteFetcher || siteFill.busy) return;
+    setSiteFill({ busy: true, note: null });
+    const res = await loadSiteFill(siteFetcher, siteLink.url, siteLink.site, recipe, !recipe.photo);
+    if (!res.ok) {
+      setSiteFill({ busy: false, note: res.message });
+      return;
+    }
+    const { patch, photo, textNote } = res.fill;
+    const parts = [[patch.ingredientsText !== undefined && '材料', patch.steps !== undefined && '作り方'].filter(Boolean).join('と')].filter(Boolean);
+    if (photo) parts.push('写真');
+    if (!parts.length) {
+      setSiteFill({ busy: false, note: textNote, done: true });
+      return;
+    }
+    const buttons = buttonGroups(customIngredients, hiddenIngredients).flatMap((g) => g.items);
+    const picked = pickMainIngredients(recipe.ingredients, patch.ingredientsText, buttons);
+    try {
+      await saveRecipe({
+        ...recipe,
+        ...patch,
+        ...(picked ? { ingredients: picked } : {}),
+        ...(photo ? { photo: photo.photo, thumb: photo.thumb, photoFrom: 'site' as const, photoVideoId: undefined } : {}),
+        updatedAt: Date.now(),
+      });
+      setSiteFill({ busy: false, note: null, done: true });
+      showToast(siteFillNote(siteLink.site, parts).replace(/。ちがうところは.*$/, ''));
+    } catch {
+      setSiteFill({ busy: false, note: '保存できませんでした。もう一度ためしてください。' });
     }
   };
 
@@ -122,6 +162,17 @@ export function DetailPage({ id }: { id: string }) {
               </button>
             )}
             {video.note && <p className="field-hint">{video.note}</p>}
+          </div>
+        )}
+
+        {(canFillFromSite || siteFill.note) && (
+          <div className="video-fill">
+            {canFillFromSite && !siteFill.done && (
+              <button type="button" className="btn btn-sub btn-big btn-full site-fill" onClick={() => void fillFromSite()} disabled={siteFill.busy}>
+                {siteFill.busy ? `${siteLink?.site}の ページを 読みこみ中…` : `${siteLink?.site}から 材料と作り方を入れる`}
+              </button>
+            )}
+            {siteFill.note && <p className="field-hint">{siteFill.note}</p>}
           </div>
         )}
 
