@@ -8,6 +8,7 @@ import { DEFAULT_INGREDIENTS } from '../ingredients';
 import { back } from '../router';
 import { useStore } from '../store';
 import { formatDate, normalize } from '../text';
+import { errorMessage, fetchVideoInfo, isLikelyApiKey, maskKey, TEST_VIDEO_ID } from '../youtubeApi';
 
 function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
@@ -15,7 +16,8 @@ function formatBytes(n: number): string {
 }
 
 export function SettingsPage() {
-  const { recipes, saveRecipes, customIngredients, hiddenIngredients, setCustomIngredients, setHiddenIngredients, showToast } = useStore();
+  const { recipes, saveRecipes, customIngredients, hiddenIngredients, setCustomIngredients, setHiddenIngredients, showToast, youtubeKey, setYoutubeKey } =
+    useStore();
   const [removing, setRemoving] = useState<string | null>(null);
   const [usage, setUsage] = useState<number | null>(null);
   const [persisted, setPersisted] = useState<boolean | null>(null);
@@ -24,6 +26,29 @@ export function SettingsPage() {
     navigator.storage?.estimate?.().then((e) => setUsage(e.usage ?? null)).catch(() => {});
     navigator.storage?.persisted?.().then(setPersisted).catch(() => {});
   }, [recipes]);
+
+  // ---------- YouTube の鍵 ----------
+  const [keyInput, setKeyInput] = useState('');
+  const [keyState, setKeyState] = useState<{ busy?: boolean; ok?: boolean; text?: string }>({});
+  const [askKeyRemove, setAskKeyRemove] = useState(false);
+
+  /** 鍵で 動画の説明を もらえるか ためす */
+  const testKey = async (key: string) => {
+    setKeyState({ busy: true });
+    const res = await fetchVideoInfo(TEST_VIDEO_ID, key);
+    setKeyState(res.ok ? { ok: true, text: '使えます。YouTube のリンクを登録すると、材料と作り方が 自動で入ります。' } : { ok: false, text: errorMessage(res.error) });
+  };
+
+  const saveKey = async () => {
+    const key = keyInput.trim();
+    if (!isLikelyApiKey(key)) {
+      setKeyState({ ok: false, text: '「AIza」で始まる 39文字の鍵を、そのまま貼りつけてください。' });
+      return;
+    }
+    await setYoutubeKey(key);
+    setKeyInput('');
+    await testKey(key);
+  };
 
   // ---------- バックアップ ----------
   const [lastBackup, setLastBackup] = useState<number | null>(null);
@@ -116,6 +141,50 @@ export function SettingsPage() {
       </header>
 
       <div className="settings">
+        <section className="card-section yt-key">
+          <h2>YouTube の説明を取りこむ</h2>
+          <p className="section-note">
+            YouTube の「鍵」（API キー）を入れると、YouTube のリンクを登録したときに、動画の説明に書いてある 材料と作り方が 自動で入ります。
+          </p>
+          <p className="section-note">
+            鍵は このスマホの中だけに保存します。バックアップのファイルにも 入れません。YouTube に送るのは 動画の番号と 鍵だけです。
+          </p>
+          {youtubeKey ? (
+            <>
+              <p className="key-now">
+                鍵：<strong>入っています</strong>（{maskKey(youtubeKey)}）
+              </p>
+              <div className="key-buttons">
+                <button type="button" className="btn btn-sub" onClick={() => void testKey(youtubeKey)} disabled={keyState.busy}>
+                  {keyState.busy ? 'ためし中…' : 'ためす'}
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={() => setAskKeyRemove(true)}>
+                  鍵を消す
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="add-box key-box">
+              <input
+                type="text"
+                value={keyInput}
+                placeholder="AIza で始まる 39文字"
+                onChange={(e) => setKeyInput(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label="YouTube の鍵"
+              />
+              <button type="button" className="btn btn-main" onClick={() => void saveKey()} disabled={!keyInput.trim() || keyState.busy}>
+                保存
+              </button>
+            </div>
+          )}
+          {keyState.busy && !youtubeKey && <p className="section-note">ためし中…</p>}
+          {keyState.text && <p className={keyState.ok ? 'video-note' : 'field-error'}>{keyState.text}</p>}
+        </section>
+
         <section className="card-section">
           <h2>材料ボタンの整理</h2>
           <p className="section-note">
@@ -231,6 +300,28 @@ export function SettingsPage() {
           okLabel="読みこむ"
           onOk={() => void doImport()}
           onCancel={() => setAsking(null)}
+        />
+      )}
+
+      {askKeyRemove && (
+        <ConfirmDialog
+          title="YouTube の鍵を消しますか？"
+          message={
+            <>
+              消すと、YouTube の説明は 取りこまれなくなります。
+              <br />
+              鍵は Google のページに残っているので、また入れられます。
+            </>
+          }
+          okLabel="消す"
+          danger
+          onOk={() => {
+            setAskKeyRemove(false);
+            setKeyState({});
+            void setYoutubeKey('');
+            showToast('鍵を消しました');
+          }}
+          onCancel={() => setAskKeyRemove(false)}
         />
       )}
 

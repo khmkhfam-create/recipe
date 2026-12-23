@@ -1456,6 +1456,50 @@ textarea:focus-visible {
   margin: 10px 0 0;
 }
 
+/* ============ 段階4:YouTube の説明 ============ */
+.video-note {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sage-soft);
+  color: #4f5e43;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.6;
+  word-break: auto-phrase;
+}
+
+.video-fetch {
+  margin-top: 10px;
+}
+
+.video-fill {
+  margin: 12px 0 8px;
+}
+
+.video-fill .field-hint {
+  margin: 8px 0 0;
+}
+
+.key-now {
+  margin: 12px 0 8px;
+}
+
+.key-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.key-box {
+  margin-top: 12px;
+}
+
+.key-box input {
+  font-family: ui-monospace, monospace;
+  font-size: 15px;
+}
+
 /* ============ 段階3:バックアップ ============ */
 .backup .btn {
   margin: 10px 0 4px;

@@ -11,6 +11,9 @@ interface Store {
   loadError: string | null;
   customIngredients: string[];
   hiddenIngredients: string[];
+  /** YouTube の公式の窓口の 鍵(API キー)。なければ空。このスマホの中だけに保存する */
+  youtubeKey: string;
+  setYoutubeKey(key: string): Promise<void>;
   saveRecipe(r: Recipe): Promise<void>;
   /** いくつかのレシピを まとめて保存する(バックアップの読みこみ) */
   saveRecipes(list: Recipe[]): Promise<void>;
@@ -48,6 +51,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [customIngredients, setCustom] = useState<string[]>([]);
   const [hiddenIngredients, setHidden] = useState<string[]>([]);
+  const [youtubeKey, setKey] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -61,12 +65,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let alive = true;
     (async () => {
       try {
-        const [list, custom, hidden] = await Promise.all([
+        const [list, custom, hidden, key] = await Promise.all([
           db.getAllRecipes(),
           db.getMeta<string[]>('customIngredients', []),
           db.getMeta<string[]>('hiddenIngredients', []),
+          db.getMeta<string>('youtubeApiKey', ''),
         ]);
         if (!alive) return;
+        setKey(key);
         setRecipes(sortRecipes(list));
         setCustom(custom);
         setHidden(hidden);
@@ -109,12 +115,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await db.setMeta('hiddenIngredients', list);
   }, []);
 
+  const setYoutubeKey = useCallback(async (key: string) => {
+    setKey(key);
+    await db.setMeta('youtubeApiKey', key);
+  }, []);
+
   const value = useMemo<Store>(
     () => ({
       recipes,
       loadError,
       customIngredients,
       hiddenIngredients,
+      youtubeKey,
+      setYoutubeKey,
       saveRecipe,
       saveRecipes,
       removeRecipe,
@@ -123,7 +136,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast,
       showToast,
     }),
-    [recipes, loadError, customIngredients, hiddenIngredients, saveRecipe, saveRecipes, removeRecipe, setCustomIngredients, setHiddenIngredients, toast, showToast],
+    [recipes, loadError, customIngredients, hiddenIngredients, youtubeKey, setYoutubeKey, saveRecipe, saveRecipes, removeRecipe, setCustomIngredients, setHiddenIngredients, toast, showToast],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

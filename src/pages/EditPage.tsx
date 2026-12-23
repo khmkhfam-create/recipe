@@ -7,11 +7,12 @@ import { buttonGroups, tagChoices } from '../ingredients';
 import { IngredientPicker, TagPicker } from '../pickers';
 import { back, go } from '../router';
 import { findIngredients, ingredientKey } from '../search';
-import { cleanUrl, cleanVideoTitle, peekNewDraft, setNewDraft } from '../share';
+import { cleanUrl, cleanVideoTitle, fillFromDescription, peekNewDraft, setNewDraft } from '../share';
 import { useStore } from '../store';
 import { addUnique, extractUrl, isWebUrl, newId, normalize } from '../text';
 import type { PhotoSet, Recipe, RecordImage } from '../types';
 import { fetchVideoTitle, youTubeId } from '../youtube';
+import { errorMessage, fetchVideoInfo } from '../youtubeApi';
 
 export function EditPage({ id }: { id?: string }) {
   const { recipes } = useStore();
@@ -51,7 +52,7 @@ function firstPhoto(r?: Recipe): PhotoSet | null {
 }
 
 function RecipeForm({ original }: { original?: Recipe }) {
-  const { recipes, saveRecipe, showToast, customIngredients, hiddenIngredients } = useStore();
+  const { recipes, saveRecipe, showToast, customIngredients, hiddenIngredients, youtubeKey } = useStore();
   // 共有から来たときに 入れておくもの(新しく登録するときだけ)
   const [draft] = useState(() => (original ? null : peekNewDraft()));
   useEffect(() => setNewDraft(null), []);
@@ -72,6 +73,12 @@ function RecipeForm({ original }: { original?: Recipe }) {
   const [titleFromVideo, setTitleFromVideo] = useState(false);
   const latestName = useRef(name);
   latestName.current = name;
+  const latestText = useRef({ ingredientsText, steps, memo });
+  latestText.current = { ingredientsText, steps, memo };
+  /** 動画の説明を 読みこんでいるところ */
+  const [videoBusy, setVideoBusy] = useState(false);
+  /** 動画の説明を読んだ 結果のお知らせ */
+  const [videoNote, setVideoNote] = useState<{ kind: 'filled' | 'memo' | 'none' | 'error'; text: string } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [videoState, setVideoState] = useState<'loading' | 'failed' | null>(null);
@@ -124,14 +131,51 @@ function RecipeForm({ original }: { original?: Recipe }) {
     };
   }, [videoId, photoFrom, photoVideo]);
 
-  // 新しく登録するとき、YouTube の URL なら、動画の題名を 料理名に入れる(自分で入れた名前は かえない)
+  /** 動画の説明を、空の欄に入れる */
+  const applyVideoText = (description: string) => {
+    const r = fillFromDescription(description, latestText.current);
+    if (r.patch.ingredientsText !== undefined) setIngredientsText(r.patch.ingredientsText);
+    if (r.patch.steps !== undefined) setSteps(r.patch.steps);
+    if (r.patch.memo !== undefined) setMemo(r.patch.memo);
+    setVideoNote({ kind: r.kind, text: r.note });
+  };
+
+  /** 「動画の説明から 材料と作り方を入れる」のボタン */
+  const fetchVideoText = async () => {
+    if (!videoId || !youtubeKey || videoBusy) return;
+    setVideoBusy(true);
+    setVideoNote(null);
+    const res = await fetchVideoInfo(videoId, youtubeKey);
+    setVideoBusy(false);
+    if (res.ok) applyVideoText(res.info.description);
+    else setVideoNote({ kind: 'error', text: errorMessage(res.error) });
+  };
+
+  // 新しく登録するとき、YouTube の URL なら、動画の題名を 料理名に入れる(自分で入れた名前は かえない)。
+  // 鍵が入っていれば、動画の説明から 材料と作り方も入れる(空の欄にだけ)
   useEffect(() => {
+    setVideoNote(null);
     if (original || !videoId) return;
     const canReplace = (n: string) => !n.trim() || n === autoName.current;
-    if (!canReplace(latestName.current)) return;
+    const wantName = canReplace(latestName.current);
+    const wantText = youtubeKey !== '' && !latestText.current.ingredientsText.trim() && !latestText.current.steps.trim();
+    if (!wantName && !wantText) return;
     let alive = true;
     const timer = window.setTimeout(async () => {
-      const t = await fetchVideoTitle(videoId);
+      let t: string | null = null;
+      if (youtubeKey) {
+        setVideoBusy(true);
+        const res = await fetchVideoInfo(videoId, youtubeKey);
+        if (!alive) return;
+        setVideoBusy(false);
+        if (res.ok) {
+          t = res.info.title || null;
+          if (wantText) applyVideoText(res.info.description);
+        } else {
+          setVideoNote({ kind: 'error', text: errorMessage(res.error) });
+          t = await fetchVideoTitle(videoId); // 題名だけは、鍵のいらない窓口から もらう
+        }
+      } else t = await fetchVideoTitle(videoId);
       if (!alive || !t || !canReplace(latestName.current)) return;
       const title = cleanVideoTitle(t);
       autoName.current = title;
@@ -142,8 +186,11 @@ function RecipeForm({ original }: { original?: Recipe }) {
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      setVideoBusy(false);
     };
-  }, [videoId, original]);
+    // applyVideoText は 毎回新しく作られるが、中で使うものは latestText なので 入れなくてよい
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoId, original, youtubeKey]);
 
   // 「材料」の欄から、材料ボタンにあるものを見つける(まだ選んでいないものだけ)
   const buttons = useMemo(() => buttonGroups(customIngredients, hiddenIngredients).flatMap((g) => g.items), [customIngredients, hiddenIngredients]);
@@ -280,6 +327,20 @@ function RecipeForm({ original }: { original?: Recipe }) {
             autoComplete="off"
           />
           {url.trim() !== '' && !isWebUrl(urlValue) && <p className="field-hint">「https://」で始まる形で入れると、あとで開けます。</p>}
+          {videoId &&
+            (youtubeKey ? (
+              <>
+                {videoBusy && <p className="field-hint">動画の説明を 読みこみ中…</p>}
+                {videoNote && <p className={videoNote.kind === 'filled' ? 'video-note' : 'field-hint'}>{videoNote.text}</p>}
+                {!videoBusy && (!videoNote || videoNote.kind === 'error') && (!ingredientsText.trim() || !steps.trim()) && (
+                  <button type="button" className="btn btn-sub btn-full video-fetch" onClick={() => void fetchVideoText()}>
+                    動画の説明から 材料と作り方を入れる
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="field-hint">設定で YouTube の「鍵」を入れると、動画の説明から 材料と作り方も 自動で入ります。</p>
+            ))}
         </Field>
 
         <Field label="写真">

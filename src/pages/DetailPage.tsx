@@ -5,11 +5,16 @@ import { IconBack, IconClose, IconEdit, IconExternal, IconPlay, IconTrash } from
 import { back, go } from '../router';
 import { setSearchState } from '../searchState';
 import { useStore } from '../store';
+import { fillFromDescription } from '../share';
 import { formatDate, isWebUrl, siteLabel } from '../text';
 import type { RecordImage } from '../types';
+import { youTubeId } from '../youtube';
+import { errorMessage, fetchVideoInfo } from '../youtubeApi';
 
 export function DetailPage({ id }: { id: string }) {
-  const { recipes, removeRecipe, showToast } = useStore();
+  const { recipes, removeRecipe, saveRecipe, showToast, youtubeKey } = useStore();
+  /** 動画の説明を 読みこみ中か、読んだ結果のお知らせ */
+  const [video, setVideo] = useState<{ busy: boolean; note: string | null; done?: boolean }>({ busy: false, note: null });
   const [asking, setAsking] = useState(false);
   const [zoom, setZoom] = useState(false);
   /** 大きく見ている 記録の画像の番号(null = 見ていない) */
@@ -33,6 +38,32 @@ export function DetailPage({ id }: { id: string }) {
 
   const site = recipe.url ? siteLabel(recipe.url) : '';
   const canOpen = isWebUrl(recipe.url);
+
+  const videoId = youTubeId(recipe.url);
+  const canFillFromVideo = !!videoId && youtubeKey !== '' && !recipe.ingredientsText && !recipe.steps;
+
+  /** 動画の説明から、材料と作り方を入れて 保存する */
+  const fillFromVideo = async () => {
+    if (!videoId || video.busy) return;
+    setVideo({ busy: true, note: null });
+    const res = await fetchVideoInfo(videoId, youtubeKey);
+    if (!res.ok) {
+      setVideo({ busy: false, note: errorMessage(res.error) });
+      return;
+    }
+    const r = fillFromDescription(res.info.description, recipe);
+    if (r.kind === 'none') {
+      setVideo({ busy: false, note: r.note, done: true });
+      return;
+    }
+    try {
+      await saveRecipe({ ...recipe, ...r.patch, updatedAt: Date.now() });
+      setVideo({ busy: false, note: r.kind === 'memo' ? r.note : null, done: true });
+      if (r.kind === 'filled') showToast(r.note.replace(/。ちがうところは.*$/, ''));
+    } catch {
+      setVideo({ busy: false, note: '保存できませんでした。もう一度ためしてください。' });
+    }
+  };
 
   const remove = async () => {
     setAsking(false);
@@ -75,6 +106,17 @@ export function DetailPage({ id }: { id: string }) {
           ) : (
             <p className="detail-url">{recipe.url}</p>
           ))}
+
+        {(canFillFromVideo || video.note) && (
+          <div className="video-fill">
+            {canFillFromVideo && !video.done && (
+              <button type="button" className="btn btn-sub btn-big btn-full" onClick={() => void fillFromVideo()} disabled={video.busy}>
+                {video.busy ? '動画の説明を 読みこみ中…' : '動画の説明から 材料と作り方を入れる'}
+              </button>
+            )}
+            {video.note && <p className="field-hint">{video.note}</p>}
+          </div>
+        )}
 
         {recipe.ingredients.length > 0 && (
           <section className="detail-section">

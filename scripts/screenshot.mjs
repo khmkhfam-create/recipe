@@ -395,6 +395,138 @@ console.log('もう一度 読みこむ:', await page.$eval('.toast', (e) => e.te
 await page.goto(url + '#/', { waitUntil: 'networkidle0' });
 await page.waitForSelector('.grid');
 
+// ---------- 3e. YouTube の説明から 材料と作り方(段階4) ----------
+// 本物の鍵は使わない。YouTube の窓口の代わりに、ためし用の答えを返す(説明の文は ためし用に作ったもの)
+// にせものの鍵。本物の鍵とまちがえられないように、2つに分けて書いてから つなげる
+const GOOD_KEY = ['AIza', 'TestKeyForScreenshotsOnly0123456789'].join('');
+const BAD_KEY = ['AIza', 'BadKeyForScreenshotsOnly00123456789'].join('');
+const fakeVideos = {
+  dQw4w9WgXcQ: {
+    title: 'テスト用 和風ハンバーグ',
+    description: [
+      'きょうは 和風ハンバーグ！',
+      '00:00 はじめに',
+      '01:10 材料',
+      '',
+      '【材料】（2人分）',
+      '合いびき肉 300g',
+      '玉ねぎ 1/2個',
+      '卵 1個',
+      'パン粉 大さじ4',
+      '＜ソース＞',
+      'しょうゆ 大さじ2',
+      'みりん 大さじ2',
+      '',
+      '【作り方】',
+      '1. 玉ねぎを みじん切りにして 炒める。',
+      '2. ひき肉、卵、パン粉と まぜて 形を作る。',
+      '3. 両面を焼いて、ソースを からめる。',
+      '',
+      '▼チャンネル登録はこちら',
+      'https://example.com/channel',
+      '#ハンバーグ #料理',
+    ].join('\n'),
+  },
+  jNQXAC9IVRw: {
+    title: 'テスト用 ふわふわ卵焼き #shorts',
+    description: [
+      'ふわふわ卵焼きの作り方です♪',
+      '',
+      '卵...3個',
+      '砂糖...大さじ1',
+      'しょうゆ...小さじ1/2',
+      'サラダ油...適量',
+      '',
+      '卵焼き',
+      '',
+      '卵をよくといて、砂糖と しょうゆを まぜる。',
+      'フライパンに油をひき、3回に分けて 焼いて 巻く。',
+      'ーーーーーー',
+      'https://example.com',
+    ].join('\n'),
+  },
+};
+const apiCalls = [];
+const fakeApi = (req) => {
+  const u = new URL(req.url());
+  if (u.hostname !== 'www.googleapis.com' || u.pathname !== '/youtube/v3/videos') return req.continue();
+  const id = u.searchParams.get('id');
+  apiCalls.push(id);
+  const headers = { 'access-control-allow-origin': '*' };
+  if (u.searchParams.get('key') !== GOOD_KEY) {
+    const body = { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', errors: [{ reason: 'badRequest' }], details: [{ reason: 'API_KEY_INVALID' }] } };
+    return req.respond({ status: 400, contentType: 'application/json', headers, body: JSON.stringify(body) });
+  }
+  const v = fakeVideos[id];
+  return req.respond({ status: 200, contentType: 'application/json', headers, body: JSON.stringify({ items: v ? [{ snippet: v }] : [] }) });
+};
+await page.setRequestInterception(true);
+page.on('request', fakeApi);
+const removeKey = async () => {
+  await clickText('.yt-key .btn', '鍵を消す');
+  await page.waitForSelector('.dialog');
+  await clickText('.dialog .btn', '消す');
+  await page.waitForSelector('.key-box input');
+};
+
+// A. 設定で鍵を入れる(まちがった鍵 → 注意が出る / 正しい鍵 → 使えます)
+await page.goto(url + '#/settings', { waitUntil: 'networkidle0' });
+await page.type('.key-box input', 'AIza123');
+await clickText('.key-box .btn', '保存');
+console.log('形のちがう鍵:', await page.$eval('.yt-key .field-error', (e) => e.textContent));
+await page.$eval('.key-box input', (el) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
+await page.type('.key-box input', BAD_KEY);
+await clickText('.key-box .btn', '保存');
+await page.waitForSelector('.yt-key .field-error');
+await shot('40-key-bad');
+console.log('ちがう鍵:', await page.$eval('.yt-key .field-error', (e) => e.textContent));
+await clickText('.yt-key .btn', '鍵を消す');
+await page.waitForSelector('.dialog');
+await shot('41-key-remove-confirm');
+await clickText('.dialog .btn', '消す');
+await page.waitForSelector('.key-box input');
+await page.type('.key-box input', GOOD_KEY);
+await clickText('.key-box .btn', '保存');
+await page.waitForSelector('.yt-key .video-note');
+await shot('42-key-ok');
+console.log('正しい鍵:', await page.$eval('.yt-key .video-note', (e) => e.textContent), '/ 画面の鍵:', await page.$eval('.key-now', (e) => e.textContent));
+
+// B. 登録ずみの YouTube のレシピ → 「動画の説明から 材料と作り方を入れる」
+await page.goto(url + '#/r/yt1', { waitUntil: 'networkidle0' });
+await page.waitForSelector('.video-fill .btn');
+await shot('43-detail-video-button');
+await clickText('.video-fill .btn', '動画の説明から');
+await page.waitForFunction(() => !document.querySelector('.video-fill .btn'), { timeout: 10000 });
+await shot('44-detail-video-filled', true);
+const yt1 = (await readRecipes()).find((r) => r.url.includes('dQw4w9WgXcQ'));
+console.log('説明から入れた(くわしい画面):', JSON.stringify({ 材料: yt1.ingredientsText, 作り方: yt1.steps }));
+
+// C. まだ登録していない YouTube のリンクを共有 → 料理名・材料・作り方が 自動で入る
+await page.goto(shareUrl('', 'https://youtu.be/jNQXAC9IVRw?si=share'), { waitUntil: 'networkidle0' });
+await page.waitForSelector('.form');
+await page.waitForSelector('.video-note', { timeout: 15000 });
+await page.waitForFunction(() => document.querySelector('.input-big')?.value.length > 0, { timeout: 15000 });
+await shot('45-share-youtube-filled', true);
+const tf = await fieldValues();
+console.log('共有で入った(登録の画面):', JSON.stringify({ name: tf['料理名必須'], 材料: tf['材料（分量つき）'], 作り方: tf['作り方'], お知らせ: await page.$eval('.video-note', (e) => e.textContent) }));
+console.log('見つけた材料:', (await page.$$eval('.suggest .chip', (els) => els.map((e) => e.textContent))).join(' '));
+await clickText('.action-bar .btn', 'やめる');
+await page.waitForSelector('.dialog');
+await clickText('.dialog .btn', 'やめる');
+await page.waitForSelector('.grid');
+console.log('YouTube の窓口に たずねた動画:', apiCalls.join(', '));
+
+// 鍵を消して、もとにもどす
+await page.goto(url + '#/settings', { waitUntil: 'networkidle0' });
+await removeKey();
+page.off('request', fakeApi);
+await page.setRequestInterception(false);
+await page.goto(url + '#/', { waitUntil: 'networkidle0' });
+await page.waitForSelector('.grid');
+
 // ---------- 4. 登録の画面で YouTube の URL を入れる ----------
 await page.click('.nav-add');
 await page.waitForSelector('.form');
