@@ -9,6 +9,7 @@ import {
   notSiteReason,
   pingFetcher,
   SITES,
+  siteErrorMessage,
   siteImageBlob,
   siteRecipeTexts,
   siteRecipeUrl,
@@ -21,6 +22,7 @@ type Gas = {
   checkUrl(u: string): string | null;
   resolveUrl(base: string, ref: string): string;
   findRecipe(html: string): Record<string, unknown> | null;
+  sitePhoto(url: string, html: string): string;
   handle(req: object, props: { getProperty(k: string): string | null; setProperty(k: string, v: string): void }): Record<string, unknown>;
 };
 const gas = (() => {
@@ -45,6 +47,7 @@ describe('取りこみ係: リンクを たしかめる', () => {
     );
     expect(gas.checkUrl('https://park.ajinomoto.co.jp/recipe/card/705648/')).toBe('https://park.ajinomoto.co.jp/recipe/card/705648/');
     expect(gas.checkUrl('https://www.kyounoryouri.jp/recipe/605071_%E3%82%B5.html')).toBe('https://www.kyounoryouri.jp/recipe/605071_%E3%82%B5.html');
+    expect(gas.checkUrl('https://cookpad.com/jp/recipes/23925852?ref=share')).toBe('https://cookpad.com/jp/recipes/23925852');
   });
   it('ほかの サイト、レシピ いがいの ページ、http、ほかの 書き方は ことわる', () => {
     for (const u of [
@@ -55,6 +58,10 @@ describe('取りこみ係: リンクを たしかめる', () => {
       'https://www.lettuceclub.net.example.com/recipe/dish/37453/',
       'https://user@www.lettuceclub.net/recipe/dish/37453/',
       'https://www.kikkoman.co.jp/gyoumuyou/recipe/1/',
+      'https://cookpad.com/recipe/23925852',
+      'https://cookpad.com/jp/recipes/23925852/reactions',
+      'https://cookpad.com/us/recipes/1',
+      'https://cookpad.com.example.com/jp/recipes/1',
       'javascript:alert(1)',
     ])
       expect(gas.checkUrl(u), u).toBeNull();
@@ -108,6 +115,18 @@ describe('取りこみ係: ページの中の レシピの データ', () => {
     expect(gas.findRecipe(page({ '@type': 'Article', name: 'B' }))).toBeNull();
     expect(gas.findRecipe('<p>なし</p>')).toBeNull();
   });
+  it('クックパッドは、ページの 料理の 写真(480 の 大きさ)を つかう', () => {
+    const cdn = 'https://img-global-jp.cpcdn.com/recipes/7096371b36ce0ae6';
+    const html =
+      '<a href="x"><img src="' + cdn + '/100x100cq50/avatar.jpg"></a>' +
+      '<div id="recipe_image"><picture>' +
+      '<source type="image/webp" srcset="' + cdn + '/480x680f0.5_0.44_1.0q50/%E8%82%89.webp 2x">' +
+      '<source type="image/jpeg" srcset="' + cdn + '/240x340f0.5_0.44_1.0q50/%E8%82%89.jpg 1x, ' + cdn + '/480x680f0.5_0.44_1.0q50/%E8%82%89.jpg 2x">' +
+      '<img src="' + cdn + '/600x852cq80/%E8%82%89.jpg"></picture></div>';
+    expect(gas.sitePhoto('https://cookpad.com/jp/recipes/1', html)).toBe(cdn + '/480x680f0.5_0.44_1.0q50/%E8%82%89.jpg');
+    expect(gas.sitePhoto('https://cookpad.com/jp/recipes/1', '<p>写真なし</p>')).toBe('');
+    expect(gas.sitePhoto('https://www.orangepage.net/recipes/1', html)).toBe('');
+  });
 });
 
 describe('取りこみ係: 合言葉', () => {
@@ -118,13 +137,47 @@ describe('取りこみ係: 合言葉', () => {
   it('はじめての 合言葉を おぼえて、ほかの 合言葉は ことわる', () => {
     const p = props();
     const a = 'a'.repeat(43);
-    expect(gas.handle({ key: a, ping: true }, p)).toMatchObject({ ok: true, version: 1 });
+    expect(gas.handle({ key: a, ping: true }, p)).toMatchObject({ ok: true, version: 2 });
     expect(gas.handle({ key: a, ping: true }, p)).toMatchObject({ ok: true });
     expect(gas.handle({ key: 'b'.repeat(43), ping: true }, p)).toEqual({ ok: false, error: 'key' });
     expect(gas.handle({ key: 'short', ping: true }, props())).toEqual({ ok: false, error: 'key' });
   });
   it('取りこめない リンクは、ページを 読まずに ことわる', () => {
-    expect(gas.handle({ key: 'a'.repeat(43), url: 'https://cookpad.com/jp/recipes/1' }, props())).toEqual({ ok: false, error: 'site' });
+    expect(gas.handle({ key: 'a'.repeat(43), url: 'https://recipe.rakuten.co.jp/recipe/1/' }, props())).toEqual({ ok: false, error: 'site' });
+    expect(gas.handle({ key: 'a'.repeat(43), url: 'https://cookpad.com/jp/recipes/1/reactions' }, props())).toEqual({ ok: false, error: 'site' });
+  });
+  it('クックパッドの ページを 読んで、料理の 写真を つける(SNS 用の カードは つかわない)', () => {
+    const asked: string[] = [];
+    const res = (code: number, type: string, body: string) => ({
+      getResponseCode: () => code,
+      getHeaders: () => ({ 'Content-Type': type }),
+      getContent: () => [...body].map((c) => c.charCodeAt(0)),
+      getContentText: () => body,
+    });
+    const g = gas as unknown as Record<string, unknown>;
+    g.UrlFetchApp = {
+      fetch(u: string) {
+        asked.push(u);
+        if (u === 'https://cookpad.com/jp/recipes/23925852')
+          return res(
+            200,
+            'text/html; charset=utf-8',
+            page({ '@type': 'Recipe', name: '親子丼', recipeYield: '2人分', recipeIngredient: ['卵 3個'], recipeInstructions: [{ '@type': 'HowToStep', text: '煮る' }], image: 'https://og-image.cookpad.com/global/jp/recipe/23925852?t=1' }) +
+              '<div id="recipe_image"><img src="https://img-global-jp.cpcdn.com/recipes/7884063/480x680cq50/a.jpg"></div>',
+          );
+        if (u === 'https://img-global-jp.cpcdn.com/recipes/7884063/480x680cq50/a.jpg') return res(200, 'image/jpeg', 'JPG');
+        return res(404, 'text/plain', '');
+      },
+    };
+    g.Utilities = { base64Encode: (b: number[]) => btoa(String.fromCharCode(...b)) };
+    try {
+      const out = gas.handle({ key: 'a'.repeat(43), url: 'https://cookpad.com/jp/recipes/23925852?ref=share' }, props());
+      expect(out).toMatchObject({ ok: true, version: 2, site: 'クックパッド', recipe: { name: '親子丼', yield: '2人分', ingredients: ['卵 3個'], steps: ['煮る'], image: { type: 'image/jpeg', data: btoa('JPG') } } });
+      expect(asked).toEqual(['https://cookpad.com/jp/recipes/23925852', 'https://img-global-jp.cpcdn.com/recipes/7884063/480x680cq50/a.jpg']);
+    } finally {
+      delete g.UrlFetchApp;
+      delete g.Utilities;
+    }
   });
 });
 
@@ -139,6 +192,8 @@ describe('アプリ: リンク', () => {
     );
     expect(siteRecipeUrl('https://www.orangepage.net/recipes/307762')?.site).toBe('オレンジページ');
     expect(siteRecipeUrl('https://www.orangepage.net/recipes')).toBeNull();
+    expect(siteRecipeUrl('https://cookpad.com/jp/recipes/23925852?ref=share')).toEqual({ url: 'https://cookpad.com/jp/recipes/23925852', site: 'クックパッド' });
+    expect(siteRecipeUrl('https://cookpad.com/recipe/23925852')).toBeNull();
     expect(siteRecipeUrl('https://delishkitchen.tv/recipes/487319420549464487')).toBeNull();
     expect(siteRecipeUrl('ただの文')).toBeNull();
   });
@@ -150,6 +205,7 @@ describe('アプリ: リンク', () => {
       'https://park.ajinomoto.co.jp/recipe/card/705648/',
       'https://www.kikkoman.co.jp/homecook/search/recipe/00003515/',
       'https://www.orangepage.net/recipes/307762',
+      'https://cookpad.com/jp/recipes/23925852',
     ]) {
       const s = siteRecipeUrl(u);
       expect(s && gas.checkUrl(s.url), u).toBe(s?.url);
@@ -157,7 +213,7 @@ describe('アプリ: リンク', () => {
   });
   it('取りこまない サイトは わけを 教える', () => {
     expect(notSiteReason('https://recipe.rakuten.co.jp/recipe/1/')).toContain('楽天レシピ');
-    expect(notSiteReason('https://cookpad.com/jp/recipes/1')).toContain('データが ない');
+    expect(notSiteReason('https://cookpad.com/jp/recipes/1')).toBeNull();
     expect(notSiteReason('https://delishkitchen.tv/recipes/1')).toContain('デリッシュキッチン');
     expect(notSiteReason('https://www.kurashiru.com/recipes/1')).toBeNull();
     expect(notSiteReason('ただの文')).toBeNull();
@@ -199,6 +255,9 @@ describe('アプリ: 取りこみ係に たのむ', () => {
   it('うまく いかなかったときの わけ', async () => {
     expect(await fetchSiteRecipe(f, 'x', reply({ ok: false, error: 'fetch', status: 403 }))).toEqual({ ok: false, error: 'fetch', status: 403 });
     expect(await fetchSiteRecipe(f, 'x', reply({ ok: false, error: 'へん' }))).toMatchObject({ ok: false, error: 'server' });
+    expect(await fetchSiteRecipe(f, 'x', reply({ ok: false, error: 'site' }))).toMatchObject({ ok: false, error: 'site' });
+    // アプリは 取りこめると 思っているのに 係が ことわる → 係が 古い(クックパッドを 足す前の 版1)
+    expect(await fetchSiteRecipe(f, 'https://cookpad.com/jp/recipes/1', reply({ ok: false, error: 'site' }))).toEqual({ ok: false, error: 'old' });
     expect(await fetchSiteRecipe(f, 'x', reply('<html>ログイン</html>'))).toEqual({ ok: false, error: 'access' });
     expect(await fetchSiteRecipe(f, 'x', reply('', 404))).toEqual({ ok: false, error: 'access' });
     const broken = (async () => {
@@ -207,9 +266,14 @@ describe('アプリ: 取りこみ係に たのむ', () => {
     expect(await fetchSiteRecipe(f, 'x', broken)).toEqual({ ok: false, error: 'network' });
   });
   it('ためす。古い 取りこみ係は 教える', async () => {
-    expect(await pingFetcher(f, reply({ ok: true, version: 1 }))).toEqual({ ok: true });
+    expect(await pingFetcher(f, reply({ ok: true, version: 2 }))).toEqual({ ok: true });
+    expect(await pingFetcher(f, reply({ ok: true, version: 1 }))).toEqual({ ok: false, error: 'old' });
     expect(await pingFetcher(f, reply({ ok: true }))).toEqual({ ok: false, error: 'old' });
     expect(await pingFetcher(f, reply({ ok: false, error: 'key' }))).toEqual({ ok: false, error: 'key' });
+  });
+  it('クックパッドで データが ないときは、プレミアムの ことも 教える', () => {
+    expect(siteErrorMessage('norecipe', undefined, 'クックパッド')).toContain('プレミアム');
+    expect(siteErrorMessage('norecipe', undefined, 'クラシル')).not.toContain('プレミアム');
   });
 });
 

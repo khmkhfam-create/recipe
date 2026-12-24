@@ -538,11 +538,11 @@ const fakeFetcher = (req) => {
   fetcherCalls.push({ method: req.method(), type: req.headers()['content-type'], keyLength: (body.key || '').length, key: body.key, url: body.url ?? '(ためす)' });
   const headers = { 'access-control-allow-origin': '*' };
   const json = (o) => req.respond({ status: 200, contentType: 'application/json', headers, body: JSON.stringify(o) });
-  if (body.ping) return json({ ok: true, version: 1, sites: [] });
+  if (body.ping) return json({ ok: true, version: 2, sites: [] });
   if (body.url === KURASHIRU)
     return json({
       ok: true,
-      version: 1,
+      version: 2,
       site: 'クラシル',
       recipe: {
         name: 'レンジで手軽に親子丼',
@@ -552,8 +552,11 @@ const fakeFetcher = (req) => {
         image: { type: 'image/png', data: sitePhoto },
       },
     });
+  // クックパッドの プレミアムの レシピ(データが ない) / 版1の 係(クックパッドを 知らない)
+  if (body.url === 'https://cookpad.com/jp/recipes/26285592') return json({ ok: false, error: 'norecipe' });
+  if (body.url === 'https://cookpad.com/jp/recipes/1') return json({ ok: false, error: 'site' });
   if (body.url === 'https://www.lettuceclub.net/recipe/dish/37453/')
-    return json({ ok: true, version: 1, site: 'レタスクラブ', recipe: { name: '豚肉のフライパン蒸し', yield: '２人分', ingredients: ['豚こま切れ肉 150g', 'ブロッコリー 1/2個'], steps: ['ブロッコリーは小房に分ける。', '蒸し焼きにする。'] } });
+    return json({ ok: true, version: 2, site: 'レタスクラブ', recipe: { name: '豚肉のフライパン蒸し', yield: '２人分', ingredients: ['豚こま切れ肉 150g', 'ブロッコリー 1/2個'], steps: ['ブロッコリーは小房に分ける。', '蒸し焼きにする。'] } });
   return json({ ok: false, error: 'fetch', status: 403 });
 };
 await page.setRequestInterception(true);
@@ -632,6 +635,20 @@ await page.type('input[type=url]', 'https://park.ajinomoto.co.jp/recipe/card/705
 await page.waitForSelector('.form .field-error', { timeout: 15000 });
 await shot('45d-site-refused');
 console.log('サイトが ことわった:', await page.$eval('.form .field-error', (e) => e.textContent), '/ ボタン:', await page.$eval('.site-fetch', (e) => e.textContent));
+const typeUrl = async (u) => {
+  await page.$eval('input[type=url]', (el) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.type('input[type=url]', u);
+};
+await typeUrl('https://cookpad.com/jp/recipes/26285592');
+await page.waitForFunction(() => document.querySelector('.form .field-error')?.textContent.includes('プレミアム'), { timeout: 15000 });
+await shot('45e-cookpad-premium');
+console.log('クックパッドの プレミアム:', await page.$eval('.form .field-error', (e) => e.textContent), '/ ボタン:', await page.$eval('.site-fetch', (e) => e.textContent));
+await typeUrl('https://cookpad.com/jp/recipes/1');
+await page.waitForFunction(() => document.querySelector('.form .field-error')?.textContent.includes('古い'), { timeout: 15000 });
+console.log('版1の 係:', await page.$eval('.form .field-error', (e) => e.textContent));
 await clickText('.action-bar .btn', 'やめる');
 await page.waitForSelector('.dialog');
 await clickText('.dialog .btn', 'やめる');

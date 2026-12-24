@@ -24,7 +24,7 @@ export async function loadSiteFill(
   wantPhoto: boolean,
 ): Promise<{ ok: true; fill: SiteFill } | { ok: false; message: string }> {
   const res = await fetchSiteRecipe(f, pageUrl);
-  if (!res.ok) return { ok: false, message: siteErrorMessage(res.error, res.status) };
+  if (!res.ok) return { ok: false, message: siteErrorMessage(res.error, res.status, site) };
   const t = fillFromSite(res.recipe, site, current);
   let photo: PhotoSet | null = null;
   if (wantPhoto && res.recipe.image) {

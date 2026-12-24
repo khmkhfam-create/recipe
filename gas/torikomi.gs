@@ -5,13 +5,14 @@
  * 料理名・何人分・材料・作り方・写真 だけを アプリに 返します。
  * ・読むのは、利用規約で「自分で使うのは よい」と 読める サイトの、レシピの ページだけ
  * ・ページの中の「レシピの データ」(schema.org の Recipe)だけを 使う。ページの ほかの文は 返さない
+ *   (クックパッドだけは、データの 写真が SNS 用の カードなので、ページの 料理の 写真の アドレスを 使う)
  * ・はじめて つないだ アプリの 合言葉を おぼえ、ほかの 合言葉の たのみは ことわる
  * ・Google に たのむ 許可は「ほかの サイトを 読む」(UrlFetchApp)だけ
  *
  * つかいかたは README の「レシピサイトから取りこむ」を 見てください。
  */
 
-var FETCHER_VERSION = 1;
+var FETCHER_VERSION = 2;
 
 /** 読んでよい サイト(アプリの src/siteRecipe.ts の SITES と 同じにする) */
 var SITES = [
@@ -21,6 +22,7 @@ var SITES = [
   { host: 'park.ajinomoto.co.jp', name: '味の素パーク', path: /^\/recipe\/card\/\d+\/?$/ },
   { host: 'www.kikkoman.co.jp', name: 'キッコーマン', path: /^\/homecook\/search\/recipe\/\d+\/?(index\.html)?$/ },
   { host: 'www.orangepage.net', name: 'オレンジページ', path: /^\/recipes\/(detail_)?\d+\/?$/ },
+  { host: 'cookpad.com', name: 'クックパッド', path: /^\/jp\/recipes\/\d+\/?$/ },
 ];
 
 var MAX_PAGE = 3 * 1024 * 1024;
@@ -66,8 +68,9 @@ function handle(req, props) {
   if (page.error) return { ok: false, error: page.error, status: page.status };
   var recipe = findRecipe(page.html);
   if (!recipe) return { ok: false, error: 'norecipe' };
-  if (recipe.imageUrl) {
-    var img = fetchImage(resolveUrl(page.url, recipe.imageUrl));
+  var photo = sitePhoto(page.url, page.html) || recipe.imageUrl;
+  if (photo) {
+    var img = fetchImage(resolveUrl(page.url, photo));
     if (img) recipe.image = img;
   }
   delete recipe.imageUrl;
@@ -114,6 +117,27 @@ function fetchImage(url) {
   } catch (e) {
     return null; // 写真が取れなくても、文は 返す
   }
+}
+
+/** サイトの データの 写真が 料理の 写真でない ときの、ページの 料理の 写真 */
+function sitePhoto(url, html) {
+  var site = siteOf(url);
+  if (!site || site.host !== 'cookpad.com') return '';
+  var at = html.indexOf('id="recipe_image"');
+  if (at < 0) return '';
+  var re = /https:\/\/img-global-jp\.cpcdn\.com\/recipes\/[0-9a-z]+\/(\d+)x\d+[^\/\s"']*\/[^\s"',<>]+?\.jpg/g;
+  var block = html.slice(at, at + 6000);
+  var best = '';
+  var bestGap = Infinity;
+  var m;
+  while ((m = re.exec(block))) {
+    var gap = Math.abs(Number(m[1]) - 480);
+    if (gap < bestGap) {
+      best = m[0];
+      bestGap = gap;
+    }
+  }
+  return best;
 }
 
 function header(headers, name) {

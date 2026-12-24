@@ -10,6 +10,7 @@ export const SITES: { host: string; name: string; path: RegExp }[] = [
   { host: 'park.ajinomoto.co.jp', name: '味の素パーク', path: /^\/recipe\/card\/\d+\/?$/ },
   { host: 'www.kikkoman.co.jp', name: 'キッコーマン', path: /^\/homecook\/search\/recipe\/\d+\/?(index\.html)?$/ },
   { host: 'www.orangepage.net', name: 'オレンジページ', path: /^\/recipes\/(detail_)?\d+\/?$/ },
+  { host: 'cookpad.com', name: 'クックパッド', path: /^\/jp\/recipes\/\d+\/?$/ },
 ];
 
 /** 取りこまない サイトと、そのわけ(リンクを 入れたときに 教える) */
@@ -18,7 +19,6 @@ const NOT_SITES: { host: RegExp; name: string; why: string }[] = [
   { host: /(^|\.)oceans-nadia\.com$/, name: 'Nadia', why: 'サイトの きまりで、自分で 使うのも 取りこめません' },
   { host: /(^|\.)sirogohan\.com$/, name: '白ごはん.com', why: 'サイトの きまりで、自分で 使うのも 取りこめません' },
   { host: /(^|\.)delishkitchen\.tv$/, name: 'デリッシュキッチン', why: 'サイトの きまりが どちらとも 読めるので、取りこまない ことにしました' },
-  { host: /(^|\.)cookpad\.com$/, name: 'クックパッド', why: 'ページに 材料と作り方の データが ないので、取りこめません' },
   { host: /(^|\.)erecipe\.woman\.excite\.co\.jp$/, name: 'E・レシピ', why: 'サイトの きまりを たしかめられなかったので、取りこみません' },
 ];
 
@@ -89,7 +89,7 @@ export type SiteError = 'network' | 'access' | 'key' | 'site' | 'notfound' | 'no
 export type SiteResult = { ok: true; site: string; recipe: SiteRecipe } | { ok: false; error: SiteError; status?: number };
 
 /** いまの アプリが わかる 取りこみ係の 版 */
-const FETCHER_VERSION = 1;
+const FETCHER_VERSION = 2;
 
 async function callFetcher(f: Fetcher, body: object, fetchFn: typeof fetch): Promise<Record<string, unknown> | SiteError> {
   const ctrl = new AbortController();
@@ -138,7 +138,12 @@ const strs = (x: unknown, max: number): string[] =>
 export async function fetchSiteRecipe(f: Fetcher, pageUrl: string, fetchFn: typeof fetch = fetch): Promise<SiteResult> {
   const d = await callFetcher(f, { url: pageUrl }, fetchFn);
   if (typeof d === 'string') return { ok: false, error: d };
-  if (d.ok !== true) return { ok: false, error: asError(d), status: typeof d.status === 'number' ? d.status : undefined };
+  if (d.ok !== true) {
+    const error = asError(d);
+    // アプリは 取りこめる サイトだと 思っているのに 係が ことわるのは、係が 古いから(あとから 足した サイト)
+    if (error === 'site' && siteRecipeUrl(pageUrl)) return { ok: false, error: 'old' };
+    return { ok: false, error, status: typeof d.status === 'number' ? d.status : undefined };
+  }
   const r = (d.recipe ?? {}) as Record<string, unknown>;
   const img = r.image as Record<string, unknown> | undefined;
   const recipe: SiteRecipe = {
@@ -153,7 +158,7 @@ export async function fetchSiteRecipe(f: Fetcher, pageUrl: string, fetchFn: type
   return { ok: true, site: typeof d.site === 'string' ? d.site : '', recipe };
 }
 
-export function siteErrorMessage(e: SiteError, status?: number): string {
+export function siteErrorMessage(e: SiteError, status?: number, site?: string): string {
   switch (e) {
     case 'network':
       return '取りこみ係に つながりませんでした。電波の あるところで、もう一度 ためしてください。';
@@ -166,11 +171,13 @@ export function siteErrorMessage(e: SiteError, status?: number): string {
     case 'notfound':
       return 'レシピの ページが 見つかりませんでした。リンクが 古いのかもしれません。';
     case 'norecipe':
-      return 'ページの中に、レシピの データが 見つかりませんでした。';
+      return site === 'クックパッド'
+        ? 'ページの中に、レシピの データが 見つかりませんでした。クックパッドの プレミアム（有料）の レシピは、取りこめません。'
+        : 'ページの中に、レシピの データが 見つかりませんでした。';
     case 'fetch':
       return `サイトが ページを 見せてくれませんでした${status ? `（${status}）` : ''}。時間を おいて ためすか、手で 入れてください。`;
     case 'old':
-      return '取りこみ係が 古いようです。README の プログラムを 貼りなおして、デプロイしなおしてください。';
+      return '取りこみ係が 古いようです。README の「プログラムを 新しくするとき」の とおりに、プログラムを 貼りかえて デプロイしなおしてください。';
     default:
       return '取りこみ係で うまく いきませんでした。時間を おいて、もう一度 ためしてください。';
   }

@@ -220,7 +220,7 @@ export function SettingsPage() {
           </p>
           <p className="section-note">取りこめる サイト：{SITES.map((s) => s.name).join('、')}</p>
           <p className="section-note">
-            楽天レシピ・Nadia・白ごはん.com・デリッシュキッチン・クックパッド・E・レシピは、サイトの きまり などの ため 取りこみません。
+            楽天レシピ・Nadia・白ごはん.com・デリッシュキッチン・E・レシピは、サイトの きまり などの ため 取りこみません。クックパッドの プレミアム（有料）の レシピも 取りこめません。
           </p>
           <p className="section-note">
             取りこみ係に 送るのは、レシピの ページの リンクと 合言葉だけです。係の アドレスと 合言葉は このスマホの中だけに保存し、バックアップにも 入れません。
